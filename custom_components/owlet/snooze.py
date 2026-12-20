@@ -18,6 +18,7 @@ from .request import HEALTH_ALERTS, ObservedRequest, decode_object
 _DISCONNECT_ONLY = 0x10
 YELLOW_AUTO_SNOOZE_SECONDS = 300
 AUTO_RETRY_SECONDS = 8
+CRITICAL_BATTERY_PERCENT = 2
 _NOT_READY = (
     "Check the child, sock and Dream. Snooze requires fresh data, monitoring on "
     "and only a sock disconnect alert."
@@ -45,6 +46,31 @@ def _vitals(coordinator: OwletCoordinator) -> dict:
     if type(data.get("chg")) is not int or data["chg"] != 0:
         return {}
     return data
+
+
+def battery_percent(coordinator: OwletCoordinator) -> float | None:
+    """Return a fresh battery percent, or None when it cannot be trusted."""
+    data = _vitals(coordinator)
+    value = data.get("bat") if data else None
+    if type(value) in (int, float) and 0 <= value <= 100:
+        return float(value)
+    value = coordinator.sock.properties.get("battery_percentage")
+    if (
+        data
+        and type(value) in (int, float)
+        and 0 <= value <= 100
+    ):
+        return float(value)
+    return None
+
+
+def critical_battery(coordinator: OwletCoordinator) -> bool:
+    """True when monitoring is on and the sock battery is 2% or lower."""
+    data = _vitals(coordinator)
+    if type(data.get("bso")) is not int or data["bso"] != 1:
+        return False
+    percent = battery_percent(coordinator)
+    return percent is not None and percent <= CRITICAL_BATTERY_PERCENT
 
 
 def alert_snoozed(coordinator: OwletCoordinator) -> bool | None:

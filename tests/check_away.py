@@ -550,6 +550,7 @@ class AutoSnoozeChecks(CommandChecks):
         self.api.props["LOST_POWER_ALRT"] = {"value": 0}
         self.results = []
         self.auto_events = []
+        self.critical_events = []
 
         @callback
         def receive(event):
@@ -559,8 +560,13 @@ class AutoSnoozeChecks(CommandChecks):
         def receive_auto(event):
             self.auto_events.append(dict(event.data))
 
+        @callback
+        def receive_critical(event):
+            self.critical_events.append(dict(event.data))
+
         self.addCleanup(self.hass.bus.async_listen("owlet_snooze_result", receive))
         self.addCleanup(self.hass.bus.async_listen("owlet_auto_snooze", receive_auto))
+        self.addCleanup(self.hass.bus.async_listen("owlet_critical_battery", receive_critical))
         await self.poll(-1, alrt=0, aps=0)
 
     async def yellow(self, offset=-1, **flags):
@@ -568,9 +574,11 @@ class AutoSnoozeChecks(CommandChecks):
         self.api.props["SOCK_OFF"]["value"] = flags.pop("sock_off", 0)
         alrt = flags.pop("alrt", 16)
         aps = flags.pop("aps", 0)
+        bat = flags.pop("bat", None)
         for name, value in flags.items():
             self.api.props[name] = {"value": value}
-        await self.poll(offset, alrt=alrt, aps=aps, bso=1, chg=0)
+        extra = {"bat": bat} if bat is not None else {}
+        await self.poll(offset, alrt=alrt, aps=aps, bso=1, chg=0, **extra)
 
     async def auto(self):
         await self.switch.async_auto_snooze()
@@ -648,6 +656,33 @@ class AutoSnoozeChecks(CommandChecks):
             await self.switch._auto_task
         self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
         self.assertFalse(self.results)
+
+    async def test_critical_battery_turns_monitoring_off_once(self):
+        await self.yellow(disconnect=0, alrt=4, LOW_BATT_ALRT=1, bat=2)
+        await self.auto()
+        self.assertEqual((await self.control())[0], "BASE_STATION_ON_CMD")
+        self.assertEqual(self.api.writes[0][1]["val"], "false")
+        self.assertEqual(self.critical_events, [{
+            "entity_id": "switch.test_base", "battery": 2.0,
+        }])
+        self.assertFalse(self.auto_events)
+        await self.poll(-1, bso=0, bat=2, alrt=4, chg=0)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts + 20
+        await self.poll(19, bso=1, bat=1, alrt=4, chg=0)
+        self.api.props["LOW_BATT_ALRT"]["value"] = 1
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+        self.assertEqual(len(self.critical_events), 1)
+
+    async def test_battery_above_two_percent_still_snoozes(self):
+        await self.yellow(disconnect=0, alrt=4, LOW_BATT_ALRT=1, bat=3)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertFalse(self.critical_events)
 
     async def test_stale_or_manual_request_does_not_auto_snooze(self):
         await self.yellow()

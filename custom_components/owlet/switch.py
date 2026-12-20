@@ -29,6 +29,8 @@ from .snooze import (
     SnoozeRequest,
     YELLOW_AUTO_SNOOZE_SECONDS,
     alert_snoozed,
+    battery_percent,
+    critical_battery,
     now,
     pause_alert_sound,
     quiet_alert,
@@ -100,6 +102,9 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self._auto_task: asyncio.Task | None = None
         self._auto_notified = False
         self._pending_reason: str | None = None
+        self._critical_notified = False
+        self._critical_pending = False
+        self._critical_off_sent_at: float | None = None
 
     @property
     def is_on(self) -> bool:
@@ -136,6 +141,8 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
 
     async def async_auto_snooze(self) -> None:
         """Pause yellow or battery alert sound as soon as a poll reports it."""
+        if await self._async_critical_battery_off():
+            return
         if yellow_cleared(self.coordinator):
             self._yellow_since = None
         if quiet_cleared(self.coordinator):
@@ -187,6 +194,52 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
     def _flush_auto_snooze_event(self, _event: Event) -> None:
         if self._pending_reason and not self._auto_notified:
             self._emit_auto_snooze(self._pending_reason)
+        if self._critical_pending and not self._critical_notified:
+            self._emit_critical_battery()
+
+    async def _async_critical_battery_off(self) -> bool:
+        """Turn monitoring off at 2% or lower and notify once."""
+        charging = self.sock.properties.get("charging") not in (0, None)
+        percent = battery_percent(self.coordinator)
+        if charging or (percent is not None and percent > 2):
+            self._critical_notified = False
+            self._critical_pending = False
+            self._critical_off_sent_at = None
+            return False
+        if not critical_battery(self.coordinator):
+            return False
+        if not self._critical_notified:
+            self._emit_critical_battery()
+        current = now()
+        if (
+            self._critical_off_sent_at is not None
+            and current - self._critical_off_sent_at < AUTO_RETRY_SECONDS
+        ):
+            return True
+        self._critical_off_sent_at = current
+        try:
+            await self.sock.control_base_station(False)
+        except (OwletError, ClientError, TimeoutError, ValueError, asyncio.CancelledError):
+            _LOGGER.warning("Owlet critical-battery monitoring stop was not confirmed")
+        if self.hass is not None:
+            self.async_write_ha_state()
+        return True
+
+    def _emit_critical_battery(self) -> None:
+        if self.hass is None:
+            return
+        if not self.hass.is_running:
+            self._critical_pending = True
+            return
+        self._critical_notified = True
+        self._critical_pending = False
+        self.hass.bus.async_fire(
+            "owlet_critical_battery",
+            {
+                "entity_id": self.entity_id,
+                "battery": battery_percent(self.coordinator),
+            },
+        )
 
     def _emit_auto_snooze(self, reason: str | None) -> None:
         if not reason or self.hass is None:

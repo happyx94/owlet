@@ -1,6 +1,13 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.5 (2026-12-20)
+
+- Turn monitoring off when the sock battery is 2% or lower, and emit one
+  `owlet_critical_battery` event. **All health alerts stop while monitoring
+  is off.** If Recovery Mode restarts monitoring while the battery is still
+  critical, it is turned off again without a second event.
+
 ## 2026.12.4 (2026-12-20)
 
 - Hold the `owlet_auto_snooze` event until Home Assistant has finished

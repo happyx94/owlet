@@ -23,8 +23,9 @@ _NOT_READY = (
     "and only a sock disconnect alert."
 )
 _YELLOW_FLAGS = ("SOCK_DISCON_ALRT", "SOCK_OFF")
-_BLOCKING_ALERTS = (*HEALTH_ALERTS, "CRIT_OX_ALRT", "LOST_POWER_ALRT", "CRIT_BATT_ALRT")
-_OPTIONAL_ALERTS = ("CRIT_OX_ALRT", "LOST_POWER_ALRT", "CRIT_BATT_ALRT")
+_QUIET_FLAGS = (*_YELLOW_FLAGS, "LOW_BATT_ALRT", "CRIT_BATT_ALRT")
+_BLOCKING_ALERTS = (*HEALTH_ALERTS, "CRIT_OX_ALRT", "LOST_POWER_ALRT")
+_OPTIONAL_ALERTS = ("CRIT_OX_ALRT", "LOST_POWER_ALRT", "CRIT_BATT_ALRT", "LOW_BATT_ALRT")
 
 
 def now() -> float:
@@ -64,31 +65,63 @@ def _raw_flag(coordinator: OwletCoordinator, name: str) -> bool | None:
     return bool(value)
 
 
-def yellow_alert(coordinator: OwletCoordinator) -> bool:
-    """True only for a fresh yellow sock alert with no higher-priority alarm."""
+def _fresh_monitor(coordinator: OwletCoordinator) -> dict:
     data = _vitals(coordinator)
     if type(data.get("bso")) is not int or data["bso"] != 1:
-        return False
+        return {}
     if type(data.get("aps")) is not int or data["aps"] not in (0, 1):
-        return False
+        return {}
     if type(data.get("alrt")) is not int or data["alrt"] == 0:
-        return False
+        return {}
     command = coordinator.sock.raw_properties.get("ALRT_PAUSE_CMD")
     if not isinstance(command, dict) or command.get("read_only") is not False:
-        return False
-    yellow = False
-    for name in _YELLOW_FLAGS:
+        return {}
+    if any(_raw_flag(coordinator, name) is not False for name in _BLOCKING_ALERTS):
+        return {}
+    return data
+
+
+def _any_flag(coordinator: OwletCoordinator, names: tuple[str, ...]) -> bool | None:
+    found = False
+    for name in names:
         value = _raw_flag(coordinator, name)
         if value is None:
-            return False
-        yellow = yellow or value
-    if not yellow:
-        return False
-    return all(_raw_flag(coordinator, name) is False for name in _BLOCKING_ALERTS)
+            return None
+        found = found or value
+    return found
+
+
+def yellow_alert(coordinator: OwletCoordinator) -> bool:
+    """True only for a fresh yellow sock alert with no higher-priority alarm."""
+    return bool(_fresh_monitor(coordinator) and _any_flag(coordinator, _YELLOW_FLAGS))
+
+
+def quiet_alert(coordinator: OwletCoordinator) -> bool:
+    """Yellow or battery alerts that auto-snooze may silence."""
+    return bool(_fresh_monitor(coordinator) and _any_flag(coordinator, _QUIET_FLAGS))
+
+
+def quiet_reason(coordinator: OwletCoordinator) -> str | None:
+    if not quiet_alert(coordinator):
+        return None
+    yellow = bool(_any_flag(coordinator, _YELLOW_FLAGS))
+    battery = bool(_any_flag(coordinator, ("LOW_BATT_ALRT", "CRIT_BATT_ALRT")))
+    if yellow and battery:
+        return "yellow_low_battery"
+    return "yellow" if yellow else "low_battery"
 
 
 def yellow_cleared(coordinator: OwletCoordinator) -> bool:
     """Reset the five-minute window only when yellow is definitely gone."""
+    return _flags_cleared(coordinator, _YELLOW_FLAGS)
+
+
+def quiet_cleared(coordinator: OwletCoordinator) -> bool:
+    """True when no auto-snoozed alert remains."""
+    return _flags_cleared(coordinator, _QUIET_FLAGS)
+
+
+def _flags_cleared(coordinator: OwletCoordinator, names: tuple[str, ...]) -> bool:
     data = _vitals(coordinator)
     if data and (data.get("chg") not in (0, None) or data.get("bso") == 0):
         return True
@@ -98,7 +131,7 @@ def yellow_cleared(coordinator: OwletCoordinator) -> bool:
         return True
     if not data:
         return False
-    flags = [_raw_flag(coordinator, name) for name in _YELLOW_FLAGS]
+    flags = [_raw_flag(coordinator, name) for name in names]
     return all(flag is False for flag in flags)
 
 

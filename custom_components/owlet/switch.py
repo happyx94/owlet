@@ -30,6 +30,9 @@ from .snooze import (
     alert_snoozed,
     now,
     pause_alert_sound,
+    quiet_alert,
+    quiet_cleared,
+    quiet_reason,
     yellow_alert,
     yellow_cleared,
 )
@@ -94,6 +97,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self._yellow_since: float | None = None
         self._auto_sent_at: float | None = None
         self._auto_task: asyncio.Task | None = None
+        self._auto_notified = False
 
     @property
     def is_on(self) -> bool:
@@ -129,18 +133,36 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             )
 
     async def async_auto_snooze(self) -> None:
-        """Pause yellow alert sound as soon as a poll reports it, for up to 5 minutes."""
+        """Pause yellow or battery alert sound as soon as a poll reports it."""
         if yellow_cleared(self.coordinator):
             self._yellow_since = None
+        if quiet_cleared(self.coordinator):
             self._auto_sent_at = None
+            self._auto_notified = False
             return
-        if not yellow_alert(self.coordinator):
+        if not quiet_alert(self.coordinator):
             return
         current = now()
-        if self._yellow_since is None:
+        yellow = yellow_alert(self.coordinator)
+        if yellow and self._yellow_since is None:
             self._yellow_since = current
-        if self._request or current - self._yellow_since >= YELLOW_AUTO_SNOOZE_SECONDS:
+        yellow_active = (
+            yellow
+            and self._yellow_since is not None
+            and current - self._yellow_since < YELLOW_AUTO_SNOOZE_SECONDS
+        )
+        battery = quiet_reason(self.coordinator) in ("low_battery", "yellow_low_battery")
+        if self._request or not (yellow_active or battery):
             return
+        if not self._auto_notified and self.hass is not None:
+            self._auto_notified = True
+            self.hass.bus.async_fire(
+                "owlet_auto_snooze",
+                {
+                    "entity_id": self.entity_id,
+                    "reason": quiet_reason(self.coordinator),
+                },
+            )
         if alert_snoozed(self.coordinator) is True:
             self._auto_sent_at = None
             return
@@ -153,7 +175,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         try:
             await pause_alert_sound(self.coordinator)
         except (OwletError, ClientError, TimeoutError, ValueError, asyncio.CancelledError):
-            _LOGGER.warning("Owlet yellow auto-snooze was not confirmed")
+            _LOGGER.warning("Owlet auto-snooze was not confirmed")
         if self.hass is not None:
             self.async_write_ha_state()
 

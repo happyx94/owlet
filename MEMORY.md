@@ -31,8 +31,9 @@
 - Initial live validation: EU login and one charging V3 sock's properties.
   No monitoring/alarm control was changed. Active/overnight readings and actual
   token-expiry recovery remain unverified; synthetic tests are not live proof.
-- Version 2026.12.2 auto-snoozes yellow disconnect/sock-off alerts for up to
-  five minutes on the poll that sees them. Never auto-snooze red health alerts.
-  Manual snooze stays confirmed and disconnect-only.
+- Version 2026.12.3 auto-snoozes yellow disconnect/sock-off alerts for up to
+  five minutes and low-battery alerts until charging. Never auto-snooze red
+  health alerts. One `owlet_auto_snooze` event per episode. Manual snooze
+  stays confirmed and disconnect-only.
 - Release archive contains only custom_components/owlet contents at ZIP root,
   named owlet.zip. Install via the fork's HACS release, not a local production copy.

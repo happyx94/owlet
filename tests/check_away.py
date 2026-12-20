@@ -548,12 +548,18 @@ class AutoSnoozeChecks(CommandChecks):
         self.api.props["LOW_BATT_ALRT"] = {"value": 0}
         self.api.props["LOST_POWER_ALRT"] = {"value": 0}
         self.results = []
+        self.auto_events = []
 
         @callback
         def receive(event):
             self.results.append(dict(event.data))
 
+        @callback
+        def receive_auto(event):
+            self.auto_events.append(dict(event.data))
+
         self.addCleanup(self.hass.bus.async_listen("owlet_snooze_result", receive))
+        self.addCleanup(self.hass.bus.async_listen("owlet_auto_snooze", receive_auto))
         await self.poll(-1, alrt=0, aps=0)
 
     async def yellow(self, offset=-1, **flags):
@@ -574,6 +580,9 @@ class AutoSnoozeChecks(CommandChecks):
         self.assertEqual(await self.control(), ("ALRT_PAUSE_CMD", {"ts": self.ts}))
         self.assertEqual(len(self.api.writes), 1)
         self.assertFalse(self.results)
+        self.assertEqual(self.auto_events, [{
+            "entity_id": "switch.test_base", "reason": "yellow",
+        }])
         self.assertEqual(self.switch.extra_state_attributes["yellow_auto_snooze_remaining"], 300)
 
     async def test_sock_off_is_treated_as_yellow(self):
@@ -581,11 +590,18 @@ class AutoSnoozeChecks(CommandChecks):
         await self.auto()
         self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
 
-    async def test_low_battery_alone_does_not_snooze(self):
+    async def test_low_battery_alone_snoozes_until_cleared(self):
         await self.yellow(disconnect=0, alrt=4, LOW_BATT_ALRT=1)
         await self.auto()
-        self.assertFalse(self.api.writes)
-        self.assertNotIn("yellow_auto_snooze_remaining", self.switch.extra_state_attributes)
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertEqual(self.auto_events[0]["reason"], "low_battery")
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts + 300
+        await self.yellow(offset=300, disconnect=0, alrt=4, LOW_BATT_ALRT=1)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+        self.assertEqual(len(self.auto_events), 1)
 
     async def test_red_or_mixed_alerts_never_snooze(self):
         for name in ("HIGH_HR_ALRT", "LOW_HR_ALRT", "HIGH_OX_ALRT", "LOW_OX_ALRT",
@@ -604,6 +620,7 @@ class AutoSnoozeChecks(CommandChecks):
         await self.yellow(aps=0)
         await self.auto()
         self.assertEqual(len(self.api.writes), 2)
+        self.assertEqual(len(self.auto_events), 1)
 
     async def test_stops_after_five_minutes_until_yellow_clears(self):
         clock = patch("custom_components.owlet.snooze.time").start()

@@ -12,7 +12,7 @@ Home Assistant integration for Owlet Smart Sock and Dream Sock. This fork adds a
 read-only **Recovery Mode** and **Alert snoozed** sensors, plus confirmed
 **Start Away** and **Snooze disconnect sound** actions for
 compatible Dream Sock bases. Compatible V3 bases also auto-snooze yellow
-alerts for up to five minutes. [Install with HACS](#installation).
+and low-battery alerts. [Install with HACS](#installation).
 
 ## Fork and AI disclaimer
 
@@ -54,21 +54,25 @@ reported a pause; `unconfirmed` means check the base and Dream immediately.
 A cloud response alone is not confirmation. No event is emitted for a rejected
 preflight or a pause made outside HA.
 
-## Yellow alert auto-snooze
+## Yellow and battery auto-snooze
 
-On compatible V3 bases, a yellow sock disconnect or sock-off alert is snoozed
-automatically for up to five minutes. The integration requests Dream’s native
-60-second pause on the same poll that first reports the yellow alert, then
-again when that pause ends, until the alert clears or five minutes have passed.
-This is meant to cover brief sock-fit and range drops without waiting for a
-dashboard tap. The base light still shows the alert. After five minutes the
-sound is allowed to resume.
+On compatible V3 bases, yellow sock disconnect or sock-off alerts are snoozed
+automatically for up to five minutes. Low-battery alerts are snoozed until
+charging starts or the alert clears. The integration requests Dream’s native
+60-second pause on the same poll that first reports the alert, then again when
+that pause ends. The base light still shows the alert.
 
-Auto-snooze does not run for red heart-rate or oxygen alerts, low battery,
-lost power, charging, or stale data. It does not change monitoring or Recovery
-Mode, and it does not emit `owlet_snooze_result`. Cloud polling is still at
-least five seconds, so a local beep can start before Home Assistant sees the
-alert. This is not a medical or safety system.
+The first pause of an episode emits `owlet_auto_snooze` with `entity_id` and
+`reason` (`yellow`, `low_battery`, or `yellow_low_battery`). Later repeats do
+not emit another event.
+
+Auto-snooze does not run for red heart-rate or oxygen alerts, lost power,
+charging, or stale data. It does not change monitoring or Recovery Mode, and
+it does not emit `owlet_snooze_result`. The base station sounds locally as
+soon as the alert condition is met. Home Assistant only sees that through
+cloud polling, so the first beep can start before the pause arrives. Snooze
+also requires an active alert, so it cannot be sent during the silent
+pre-alert window. This is not a medical or safety system.
 
 ## Supervised Away
 

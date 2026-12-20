@@ -1,6 +1,14 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.3 (2026-12-20)
+
+- Auto-snooze low-battery alerts as well as yellow sock alerts. Battery
+  pauses continue until charging or the alert clears. Yellow still stops
+  after five minutes unless a battery alert is also active.
+- Emit one `owlet_auto_snooze` event at the start of each auto-snooze
+  episode.
+
 ## 2026.12.2 (2026-12-20)
 
 - Automatically snooze yellow Dream Sock alerts (sock disconnect or sock off)

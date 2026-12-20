@@ -1,6 +1,15 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.1 (2026-12-20)
+
+- Add a read-only **Alert snoozed** sensor on compatible V3 bases.
+- Add `owlet.snooze` for one manually confirmed 60-second sound pause during
+  a sock disconnect. Check the child and sock first. This is not a selective
+  mute. It leaves monitoring and Recovery Mode unchanged.
+- Report confirmed and unconfirmed attempts through `owlet_snooze_result`.
+  Twelve new offline checks; no live command or alarm delivery test.
+
 ## 2026.12.0 (2026-12-19)
 
 - Add read-only Recovery Mode status for compatible V3 Dream Sock bases.

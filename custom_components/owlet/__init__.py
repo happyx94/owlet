@@ -51,15 +51,31 @@ _LOGGER = logging.getLogger(__name__)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Use HA's entity permissions and require one explicitly selected base."""
 
-    async def start_away(entity: OwletBaseSwitch, call: ServiceCall) -> None:
+    def check_target(entity: OwletBaseSwitch, call: ServiceCall, field: str) -> None:
         if (
             not call.context.user_id
             or call.context.parent_id
-            or set(call.data) != {"entity_id", "confirm_stop_alerts"}
+            or set(call.data) != {"entity_id", field}
             or call.data["entity_id"] != [entity.entity_id]
         ):
-            raise ServiceValidationError("Start Away directly for one Owlet base switch.")
+            raise ServiceValidationError("Call this action directly for one Owlet base switch.")
+
+    async def start_away(entity: OwletBaseSwitch, call: ServiceCall) -> None:
+        check_target(entity, call, "confirm_stop_alerts")
         await entity.async_start_away()
+
+    async def snooze(entity: OwletBaseSwitch, call: ServiceCall) -> None:
+        check_target(entity, call, "confirm_snooze")
+        await entity.async_snooze(call.context)
+
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        "snooze",
+        entity_domain=Platform.SWITCH,
+        schema={vol.Required("confirm_snooze"): vol.All(bool, True)},
+        func=snooze,
+    )
 
     service.async_register_platform_entity_service(
         hass,

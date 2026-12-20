@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 import time
-from typing import Any
 
 from aiohttp import ClientError
 from pyowletapi.exceptions import OwletError
@@ -16,21 +15,12 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .coordinator import OwletCoordinator
+from .request import HEALTH_ALERTS, ObservedRequest, decode_object
 
-_HEALTH_ALERTS = ("HIGH_HR_ALRT", "LOW_HR_ALRT", "HIGH_OX_ALRT", "LOW_OX_ALRT")
 _UNCONFIRMED = (
     "Away not confirmed. Monitoring may be off. Check the base and "
     "Dream → Sock Control Hub → Recovery Mode. Resume manually on return."
 )
-
-
-def _object(prop: dict) -> dict:
-    """Decode only JSON objects, never substitute zero for a missing value."""
-    try:
-        data = json.loads(prop.get("value"))
-    except (TypeError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def recovery_mode(coordinator: OwletCoordinator) -> bool | None:
@@ -43,7 +33,7 @@ def recovery_mode(coordinator: OwletCoordinator) -> bool | None:
         or not coordinator.vitals_fresh
     ):
         return None
-    value = _object(sock.raw_properties["REAL_TIME_VITALS"]).get("mrs")
+    value = decode_object(sock.raw_properties["REAL_TIME_VITALS"]).get("mrs")
     return bool(value) if type(value) is int and value in (0, 1) else None
 
 
@@ -69,7 +59,7 @@ def away_blocker(coordinator: OwletCoordinator) -> str | None:
     if not clear("SOCK_DISCON_ALRT") or not clear("SOCK_OFF"):
         return "connection"
     if (
-        not all(clear(name) for name in _HEALTH_ALERTS)
+        not all(clear(name) for name in HEALTH_ALERTS)
         or ("CRIT_OX_ALRT" in sock.raw_properties and not clear("CRIT_OX_ALRT"))
         or props.get("alerts_mask") != 0
     ):
@@ -78,7 +68,7 @@ def away_blocker(coordinator: OwletCoordinator) -> str | None:
 
 
 def _acknowledged(prop: dict, sent: int) -> bool:
-    response = _object(prop)
+    response = decode_object(prop)
     if (
         response.get("cmd") != "mon_recovery"
         or type(response.get("ts")) is not int
@@ -95,36 +85,14 @@ def _acknowledged(prop: dict, sent: int) -> bool:
     )
 
 
-class AwayRequest:
+class AwayRequest(ObservedRequest):
     """Never retry writes or keep a background policy after the user action."""
 
+    unconfirmed = _UNCONFIRMED
+
     def __init__(self, coordinator: OwletCoordinator) -> None:
-        self.coordinator = coordinator
-        self._changed = asyncio.Event()
-        self._cancelled = False
+        super().__init__(coordinator)
         self._observed_off = False
-        self._write_task: asyncio.Task | None = None
-
-    @callback
-    def cancel(self) -> None:
-        """Give ordinary switch control and entry unload priority."""
-        self._cancelled = True
-        self._changed.set()
-        if self._write_task:
-            self._write_task.cancel()
-
-    async def _write(self, command: Coroutine[Any, Any, Any]) -> Any:
-        """Interrupt even the preliminary APP_ACTIVE round trip on manual resume."""
-        self._write_task = asyncio.create_task(command)
-        try:
-            async with asyncio.timeout(15):
-                return await self._write_task
-        except asyncio.CancelledError:
-            if self._cancelled:
-                raise HomeAssistantError(_UNCONFIRMED) from None
-            raise
-        finally:
-            self._write_task = None
 
     @callback
     def _observe(self) -> None:
@@ -180,7 +148,7 @@ class AwayRequest:
             before = coordinator.vitals_updated_at
             sent = int(time.time())
             previous = sock.raw_properties["APP_CMD_RESPONSE"]
-            if _object(previous).get("ts") == sent:
+            if decode_object(previous).get("ts") == sent:
                 raise HomeAssistantError(_UNCONFIRMED)
             command = {"cmd": "mon_recovery", "state": "off", "ts": sent}
             await self._write(

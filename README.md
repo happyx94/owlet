@@ -9,7 +9,8 @@
 [![Project Maintenance][maintenance-shield]][user_profile]
 
 Home Assistant integration for Owlet Smart Sock and Dream Sock. This fork adds a
-read-only **Recovery Mode** sensor and a confirmed **Start Away** action for
+read-only **Recovery Mode** and **Alert snoozed** sensors, plus confirmed
+**Start Away** and **Snooze disconnect sound** actions for
 compatible Dream Sock bases. [Install with HACS](#installation).
 
 ## Fork and AI disclaimer
@@ -26,6 +27,31 @@ unofficial cloud API and can fail, lag, or stop working without notice. **Do not
 use it for medical decisions, as a safety system, or as your sole alarm.** Keep
 using the official Owlet hardware/app and the manufacturer's instructions.
 Installing this integration does not validate medical accuracy or alarm delivery.
+
+## Snooze disconnect sound
+
+Check the child and sock first. For a current sock disconnect, use **Owlet:
+Snooze disconnect sound** in Home Assistant, select one base switch and confirm.
+The `owlet.snooze` action requires a direct user call with `confirm_snooze: true`.
+It requests [Dream’s native 60-second sound pause](https://support.owletcare.com/hc/en-us/articles/22580258461197)
+once. **This is not a selective mute.** It can silence sounds on the base and in
+Dream. Check the base light and app. New notifications can sound. It does not
+change monitoring, Recovery Mode or phone preferences. Polling continues, but
+a disconnected sock may not provide readings.
+
+The action checks for a newer V3 cloud sample with only a disconnect
+(`alrt == 0x10`), a matching disconnect flag, no sock-off or reported health
+alerts, monitoring on and no current pause. Invalid data or no fresh sample
+within 15 seconds blocks the request. There is no duration option or automatic
+retry. The command has only been tested offline.
+
+**Alert snoozed** reads `REAL_TIME_VITALS.aps`, not a countdown. It is unavailable
+on missing, invalid, charging or stale samples (over 30 seconds at poll time).
+After a write attempt, listen for the HA event `owlet_snooze_result` with
+`entity_id` (the base switch) and `result`: `confirmed` means a newer sample
+reported a pause; `unconfirmed` means check the base and Dream immediately.
+A cloud response alone is not confirmation. No event is emitted for a rejected
+preflight or a pause made outside HA.
 
 ## Supervised Away
 
@@ -103,7 +129,7 @@ The `Owlet` integration offers integration with the Owlet Smart Sock cloud servi
 
 This integration provides the following entities:
 
-- Binary sensors - charging status, high heart rate alert, low heart rate alert, high oxygen alert, low oxygen alert, low battery alert, lost power alert, sock disconnected alert, sock status and V3 Recovery Mode.
+- Binary sensors - charging status, high heart rate alert, low heart rate alert, high oxygen alert, low oxygen alert, low battery alert, lost power alert, sock disconnected alert, sock status and V3 Recovery Mode and Alert snoozed.
 - Sensors - battery level, oxygen saturation, oxygen saturation 10 minute average, heart rate, battery time remaining, signal strength, and skin temperature.
 - Where the device exposes them: sleep state, awake state, movement, and a
 	diagnostic **Last cloud update** timestamp for V3 socks.
@@ -137,8 +163,8 @@ world-region accounts and physical alarm delivery have not been live-validated.
 
 ## Development and verification
 
-The 11 runtime checks and 16 Away checks use native Home Assistant classes.
-The Away tests use an offline transport, not a live account or station.
+The 11 runtime, 16 Away and 12 snooze checks use native Home Assistant classes.
+The command tests use an offline transport, not a live account or station.
 Run both suites under Home Assistant 2026.9.4 or 2026.12.2:
 
 ```sh

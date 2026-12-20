@@ -8,6 +8,15 @@
           "name": "I understand all health alerts will stop."
         }
       }
+    },
+    "snooze": {
+      "name": "Snooze disconnect sound",
+      "description": "Request one 60-second Dream snooze for an active sock disconnect. Does not pause monitoring.",
+      "fields": {
+        "confirm_snooze": {
+          "name": "I checked the child and sock and understand that sounds may be silenced."
+        }
+      }
     }
   },
   "config": {
@@ -89,6 +98,9 @@
       },
       "awake": {
         "name": "Awake"
+      },
+      "alert_snoozed": {
+        "name": "Alert snoozed"
       }
     },
     "sensor": {

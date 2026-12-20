@@ -8,6 +8,15 @@
                     "name": "Je confirme que toutes les alertes de santé seront suspendues."
                 }
             }
+        },
+        "snooze": {
+            "name": "Suspendre le son de déconnexion",
+            "description": "Demander une seule suspension de 60 secondes du son de Dream si la chaussette est déconnectée. La surveillance continue.",
+            "fields": {
+                "confirm_snooze": {
+                    "name": "J’ai vérifié l’enfant et la chaussette et je comprends que les sons peuvent être coupés."
+                }
+            }
         }
     },
     "config": {
@@ -89,6 +98,9 @@
             },
             "awake": {
                 "name": "Réveillé"
+            },
+            "alert_snoozed": {
+                "name": "Son de l’alerte suspendu"
             }
         },
         "sensor": {

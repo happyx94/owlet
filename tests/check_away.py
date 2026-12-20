@@ -1,4 +1,4 @@
-"""Offline Away regressions with real HA, Sock and OwletAPI serialization."""
+"""Offline Away and snooze regressions with real HA, Sock and OwletAPI serialization."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers.entity_platform import DATA_DOMAIN_PLATFORM_ENTITIES
 from pyowletapi.api import OwletAPI
@@ -21,7 +21,7 @@ from pyowletapi.sock import Sock
 import voluptuous as vol
 
 from custom_components.owlet import async_setup
-from custom_components.owlet.binary_sensor import OwletRecoverySensor
+from custom_components.owlet.binary_sensor import OwletRecoverySensor, OwletSnoozeSensor
 from custom_components.owlet.coordinator import OwletCoordinator
 from custom_components.owlet.switch import OwletBaseSwitch, SWITCHES
 
@@ -61,7 +61,7 @@ class OfflineAPI(OwletAPI):
         return {"posted": True}
 
 
-class AwayChecks(unittest.IsolatedAsyncioTestCase):
+class CommandChecks(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -141,6 +141,8 @@ class AwayChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.switch.extra_state_attributes["away_request"], "pending")
         return task
 
+
+class AwayChecks(CommandChecks):
     async def test_sensor_only_trusts_explicit_current_integer(self):
         self.assertTrue(self.sensor.is_on)
         await self.poll(0, mrs=0)
@@ -333,6 +335,208 @@ class AwayChecks(unittest.IsolatedAsyncioTestCase):
         for value in (0, 1, 0, 1):
             await self.poll(0, bso=value)
         self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+
+
+class SnoozeChecks(CommandChecks):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        now = self.enterContext(patch("custom_components.owlet.snooze.time"))
+        now.time.return_value = self.ts
+        self.api.props["ALRT_PAUSE_CMD"] = {"read_only": False}
+        self.api.props["SOCK_DISCON_ALRT"]["value"] = 1
+        self.sensor = OwletSnoozeSensor(self.coordinator)
+        self.results = []
+
+        @callback
+        def receive(event):
+            self.results.append(dict(event.data))
+
+        self.addCleanup(self.hass.bus.async_listen("owlet_snooze_result", receive))
+        await self.poll(-2, alrt=16, aps=0)
+
+    async def service(self, context=None, **data):
+        target = {"entity_id": data.pop("entity_id", self.switch.entity_id)}
+        return await self.hass.services.async_call(
+            "owlet", "snooze", {"confirm_snooze": True, **data}, target=target,
+            blocking=True, context=context or Context(user_id="parent"),
+        )
+
+    async def send(self):
+        task = await self.start()
+        await self.poll(-2)
+        await asyncio.sleep(0)
+        self.assertFalse(self.api.writes)
+        await self.poll(-1)
+        self.assertEqual(await self.control(), ("ALRT_PAUSE_CMD", {"ts": self.ts}))
+        return task
+
+    def check_result(self, result):
+        self.assertEqual(self.results, [{"entity_id": "switch.test_base", "result": result}])
+        self.assertEqual(len(self.api.writes), 1)
+        self.assertFalse(self.coordinator._listeners)
+        self.assertFalse(self.switch.extra_state_attributes)
+
+    async def test_confirm_only_on_newer_pause_then_clear_without_repeating(self):
+        task = await self.send()
+        await self.poll(-1, aps=1)
+        await asyncio.sleep(0)
+        self.assertFalse(self.results)
+        self.assertFalse(task.done())
+        await self.poll(0, aps=1)
+        await task
+        self.assertTrue(self.sensor.is_on)
+        with self.assertRaises(ServiceValidationError):
+            await self.service()
+        await self.poll(0, aps=0)
+        self.assertFalse(self.sensor.is_on)
+        self.check_result("confirmed")
+
+    async def test_unknown_status_not_off(self):
+        for value in (None, True, False, -1, 2, 0.0, "0"):
+            self.sock.raw_properties["REAL_TIME_VITALS"]["value"] = json.dumps(
+                {**self.api.vitals, "aps": value}
+            )
+            self.assertFalse(self.sensor.available)
+        del self.api.vitals["aps"]
+        await self.poll(-1)
+        self.assertFalse(self.sensor.available)
+        for offset in (-31, 1):
+            await self.poll(offset, aps=1)
+            self.assertFalse(self.sensor.available)
+        await self.poll(0, chg=2)
+        self.assertFalse(self.sensor.available)
+        await self.poll(0, chg=0)
+        self.coordinator.last_update_success = False
+        self.assertFalse(self.sensor.available)
+        self.assertFalse(self.api.writes)
+
+    async def test_target_context_permission_and_confirmation(self):
+        for context in (Context(), Context(user_id="parent", parent_id="trigger")):
+            with self.assertRaises(ServiceValidationError):
+                await self.service(context)
+        for target in ("all", ["switch.test_base", "switch.other"]):
+            with self.assertRaises(ServiceValidationError):
+                await self.service(entity_id=target)
+        for data in ({"confirm_snooze": False}, {"confirm_snooze": "true"},
+                     {"confirm_snooze": 1}, {"duration": 300}):
+            with self.assertRaises(vol.Invalid):
+                await self.service(**data)
+        self.user.permissions.check_entity.return_value = False
+        with self.assertRaises(Unauthorized):
+            await self.service()
+        self.assertFalse(self.api.writes)
+        self.assertFalse(self.results)
+
+    async def test_reject_invalid_stale_mixed_or_missing_alerts(self):
+        for name in ("HIGH_HR_ALRT", "LOW_HR_ALRT", "HIGH_OX_ALRT", "LOW_OX_ALRT",
+                     "CRIT_OX_ALRT", "SOCK_OFF", "SOCK_DISCON_ALRT", "ALRT_PAUSE_CMD"):
+            for value in (None, 0 if name == "SOCK_DISCON_ALRT" else 1):
+                with patch.dict(self.api.props, {name: {"value": value}}):
+                    await self.poll(-1)
+                    with self.assertRaises(ServiceValidationError):
+                        await self.switch.async_snooze(Context(user_id="parent"))
+        for changes in ({"aps": 1}, {"aps": False}, {"bso": 0}, {"chg": 1},
+                        {"alrt": 17}, {"alrt": 32}, {"alrt": 0}, {"alrt": "16"}):
+            with patch.dict(self.api.vitals, changes):
+                await self.poll(-1)
+                with self.assertRaises(ServiceValidationError):
+                    await self.switch.async_snooze(Context(user_id="parent"))
+        await self.poll(-31)
+        with self.assertRaises(ServiceValidationError):
+            await self.switch.async_snooze(Context(user_id="parent"))
+        self.assertFalse(self.api.writes)
+        self.assertFalse(self.results)
+
+    async def test_status_changes_before_write(self):
+        for changes in ({"aps": 1}, {"alrt": 0}, {"alrt": 24}, {"bso": 0}):
+            await self.poll(-2, aps=0, alrt=16, bso=1)
+            task = await self.start()
+            await self.poll(-1, **changes)
+            with self.assertRaises(ServiceValidationError):
+                await task
+        self.assertFalse(self.api.writes)
+        self.assertFalse(self.results)
+
+    async def test_duplicate_away_and_unload(self):
+        task = await self.start()
+        with self.assertRaises(ServiceValidationError):
+            await self.service()
+        with self.assertRaises(ServiceValidationError):
+            await self.switch.async_start_away()
+        await self.switch.async_will_remove_from_hass()
+        with self.assertRaises(ServiceValidationError):
+            await task
+        self.assertFalse(self.api.writes)
+        self.assertFalse(self.results)
+        self.assertFalse(self.coordinator._listeners)
+
+    async def test_manual_change_cancels_delayed_activation(self):
+        task = await self.start()
+        activating = asyncio.Event()
+
+        async def activate(device):
+            activating.set()
+            await asyncio.Event().wait()
+
+        await self.poll(-1)
+        with patch.object(self.api, "activate", activate):
+            async with asyncio.timeout(1):
+                await activating.wait()
+        await self.switch.async_turn_on()
+        with self.assertRaises(HomeAssistantError):
+            await task
+        self.assertEqual([key for key, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.check_result("unconfirmed")
+
+    async def test_other_pause_during_activation_prevents_command(self):
+        task = await self.start()
+        activating = asyncio.Event()
+
+        async def activate(device):
+            activating.set()
+            await asyncio.Event().wait()
+
+        await self.poll(-1)
+        with patch.object(self.api, "activate", activate):
+            async with asyncio.timeout(1):
+                await activating.wait()
+        await self.poll(0, aps=1, alrt=17)
+        with self.assertRaises(HomeAssistantError):
+            await task
+        self.assertFalse(self.api.writes)
+        self.assertEqual(self.results, [{"entity_id": "switch.test_base", "result": "unconfirmed"}])
+
+    async def test_cloud_error_does_not_retry(self):
+        self.api.error = "ALRT_PAUSE_CMD"
+        task = await self.send()
+        with self.assertRaisesRegex(HomeAssistantError, "Snooze unconfirmed"):
+            await task
+        self.check_result("unconfirmed")
+
+    async def test_timeout_is_not_confirmation(self):
+        timeout = asyncio.timeout
+        with patch("custom_components.owlet.snooze.asyncio.timeout",
+                   side_effect=lambda delay: timeout(0 if self.api.writes else delay)):
+            task = await self.send()
+            with self.assertRaisesRegex(HomeAssistantError, "Snooze unconfirmed"):
+                await task
+        self.check_result("unconfirmed")
+
+    async def test_failed_poll_is_not_confirmation(self):
+        task = await self.send()
+        self.assertFalse(self.results)
+        self.coordinator.last_update_success = False
+        self.coordinator.async_update_listeners()
+        with self.assertRaisesRegex(HomeAssistantError, "Snooze unconfirmed"):
+            await task
+        self.check_result("unconfirmed")
+
+    async def test_disconnect_clears_without_confirmation(self):
+        task = await self.send()
+        await self.poll(0, alrt=0)
+        with self.assertRaises(HomeAssistantError):
+            await task
+        self.check_result("unconfirmed")
 
 
 if __name__ == "__main__":

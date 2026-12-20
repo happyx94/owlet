@@ -9,6 +9,11 @@ This fork adds Recovery Mode status and a confirmed **Start Away** action for
 compatible Dream Sock bases. **Away stops all health alerts.** Resume manually
 and verify readings in Dream. The command has only been tested offline.
 
+**Snooze disconnect sound** requests one 60-second sound pause after a
+manual confirmation. Check the child and sock first. Sounds are not filtered by
+alert type. **Alert snoozed** reports the base’s status. This command has only
+been tested offline and does not change monitoring or Recovery Mode.
+
 ## Installation
 
 1. Back up HA. Add `happyx94/owlet` as a HACS custom **Integration** repository.

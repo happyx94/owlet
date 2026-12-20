@@ -11,7 +11,7 @@ from pyowletapi.sock import Sock
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -19,6 +19,7 @@ from .const import DOMAIN
 from .coordinator import OwletCoordinator
 from .entity import OwletBaseEntity
 from .recovery import AwayRequest
+from .snooze import SnoozeRequest
 
 SCAN_INTERVAL = timedelta(seconds=5)
 PARALLEL_UPDATES = 0
@@ -73,7 +74,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self.entity_description = description
         self._attr_unique_id = f"{self.sock.serial}-{description.key}"
         self._attr_is_on = False
-        self._away: AwayRequest | None = None
+        self._request: AwayRequest | SnoozeRequest | None = None
         self._away_status: str | None = None
 
     @property
@@ -87,40 +88,59 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        if not self._away and (self.is_on or self.sock.properties.get("charging")):
+        if not self._request and (self.is_on or self.sock.properties.get("charging")):
             self._away_status = None
         super()._handle_coordinator_update()
 
     async def async_start_away(self) -> None:
         """An explicit action; ordinary switch changes never start Away."""
-        if self._away:
-            raise ServiceValidationError("An Away request is already in progress.")
-        self._away = AwayRequest(self.coordinator)
+        if self._request:
+            raise ServiceValidationError("An Owlet request is already in progress.")
+        self._request = AwayRequest(self.coordinator)
         self._away_status = "pending"
         try:
             self.async_write_ha_state()
-            await self._away.run()
+            await self._request.run()
             self._away_status = "confirmed"
         finally:
-            self._away = None
+            self._request = None
             if self._away_status == "pending":
                 self._away_status = "unconfirmed"
             if self.hass is not None:
                 self.async_write_ha_state()
 
+    async def async_snooze(self, context: Context) -> None:
+        """Report the outcome independently of the dashboard call."""
+        if self._request:
+            raise ServiceValidationError("An Owlet request is already in progress.")
+        request = self._request = SnoozeRequest(self.coordinator)
+        bus = self.hass.bus
+        result = "unconfirmed"
+        try:
+            await request.run()
+            result = "confirmed"
+        finally:
+            self._request = None
+            if request.attempted:
+                bus.async_fire(
+                    "owlet_snooze_result",
+                    {"entity_id": self.entity_id, "result": result},
+                    context=context,
+                )
+
     async def async_will_remove_from_hass(self) -> None:
-        if self._away:
-            self._away.cancel()
+        if self._request:
+            self._request.cancel()
         await super().async_will_remove_from_hass()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
-        if self._away:
-            self._away.cancel()
+        if self._request:
+            self._request.cancel()
         await self.entity_description.turn_on_fn(self.sock)(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
-        if self._away:
-            self._away.cancel()
+        if self._request:
+            self._request.cancel()
         await self.entity_description.turn_off_fn(self.sock)(False)

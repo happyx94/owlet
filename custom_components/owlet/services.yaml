@@ -8,3 +8,14 @@ start_away:
       required: true
       selector:
         boolean:
+
+snooze:
+  target:
+    entity:
+      integration: owlet
+      domain: switch
+  fields:
+    confirm_snooze:
+      required: true
+      selector:
+        boolean:

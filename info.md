@@ -14,6 +14,9 @@ manual confirmation. Check the child and sock first. Sounds are not filtered by
 alert type. **Alert snoozed** reports the base’s status. This command has only
 been tested offline and does not change monitoring or Recovery Mode.
 
+Compatible V3 bases also auto-snooze yellow sock disconnect and sock-off
+alerts for up to five minutes. Red health alerts are never auto-snoozed.
+
 ## Installation
 
 1. Back up HA. Add `happyx94/owlet` as a HACS custom **Integration** repository.

@@ -11,7 +11,8 @@
 Home Assistant integration for Owlet Smart Sock and Dream Sock. This fork adds a
 read-only **Recovery Mode** and **Alert snoozed** sensors, plus confirmed
 **Start Away** and **Snooze disconnect sound** actions for
-compatible Dream Sock bases. [Install with HACS](#installation).
+compatible Dream Sock bases. Compatible V3 bases also auto-snooze yellow
+alerts for up to five minutes. [Install with HACS](#installation).
 
 ## Fork and AI disclaimer
 
@@ -52,6 +53,22 @@ After a write attempt, listen for the HA event `owlet_snooze_result` with
 reported a pause; `unconfirmed` means check the base and Dream immediately.
 A cloud response alone is not confirmation. No event is emitted for a rejected
 preflight or a pause made outside HA.
+
+## Yellow alert auto-snooze
+
+On compatible V3 bases, a yellow sock disconnect or sock-off alert is snoozed
+automatically for up to five minutes. The integration requests Dream’s native
+60-second pause on the same poll that first reports the yellow alert, then
+again when that pause ends, until the alert clears or five minutes have passed.
+This is meant to cover brief sock-fit and range drops without waiting for a
+dashboard tap. The base light still shows the alert. After five minutes the
+sound is allowed to resume.
+
+Auto-snooze does not run for red heart-rate or oxygen alerts, low battery,
+lost power, charging, or stale data. It does not change monitoring or Recovery
+Mode, and it does not emit `owlet_snooze_result`. Cloud polling is still at
+least five seconds, so a local beep can start before Home Assistant sees the
+alert. This is not a medical or safety system.
 
 ## Supervised Away
 
@@ -163,7 +180,7 @@ world-region accounts and physical alarm delivery have not been live-validated.
 
 ## Development and verification
 
-The 11 runtime, 16 Away and 12 snooze checks use native Home Assistant classes.
+The 11 runtime, 16 Away, 12 snooze and 8 auto-snooze checks use native Home Assistant classes.
 The command tests use an offline transport, not a live account or station.
 Run both suites under Home Assistant 2026.9.4 or 2026.12.2:
 

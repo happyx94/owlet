@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import timedelta
+import logging
 from typing import Any
 
+from aiohttp import ClientError
+from pyowletapi.exceptions import OwletError
 from pyowletapi.sock import Sock
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
@@ -19,7 +23,18 @@ from .const import DOMAIN
 from .coordinator import OwletCoordinator
 from .entity import OwletBaseEntity
 from .recovery import AwayRequest
-from .snooze import SnoozeRequest
+from .snooze import (
+    AUTO_RETRY_SECONDS,
+    SnoozeRequest,
+    YELLOW_AUTO_SNOOZE_SECONDS,
+    alert_snoozed,
+    now,
+    pause_alert_sound,
+    yellow_alert,
+    yellow_cleared,
+)
+
+_LOGGER = logging.getLogger(__name__)
 
 SCAN_INTERVAL = timedelta(seconds=5)
 PARALLEL_UPDATES = 0
@@ -76,6 +91,9 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self._attr_is_on = False
         self._request: AwayRequest | SnoozeRequest | None = None
         self._away_status: str | None = None
+        self._yellow_since: float | None = None
+        self._auto_sent_at: float | None = None
+        self._auto_task: asyncio.Task | None = None
 
     @property
     def is_on(self) -> bool:
@@ -83,14 +101,61 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         return self.sock.properties.get(self.entity_description.key)
 
     @property
-    def extra_state_attributes(self) -> dict[str, str]:
-        return {"away_request": self._away_status} if self._away_status else {}
+    def extra_state_attributes(self) -> dict[str, str | int]:
+        attrs: dict[str, str | int] = {}
+        if self._away_status:
+            attrs["away_request"] = self._away_status
+        remaining = self._yellow_remaining()
+        if remaining is not None:
+            attrs["yellow_auto_snooze_remaining"] = remaining
+        return attrs
+
+    def _yellow_remaining(self) -> int | None:
+        if self._yellow_since is None:
+            return None
+        return max(0, int(YELLOW_AUTO_SNOOZE_SECONDS - (now() - self._yellow_since)))
 
     @callback
     def _handle_coordinator_update(self) -> None:
         if not self._request and (self.is_on or self.sock.properties.get("charging")):
             self._away_status = None
         super()._handle_coordinator_update()
+        if self.hass is None:
+            return
+        if self._auto_task is None or self._auto_task.done():
+            self._auto_task = self.hass.async_create_task(
+                self.async_auto_snooze(),
+                name="owlet_yellow_auto_snooze",
+            )
+
+    async def async_auto_snooze(self) -> None:
+        """Pause yellow alert sound as soon as a poll reports it, for up to 5 minutes."""
+        if yellow_cleared(self.coordinator):
+            self._yellow_since = None
+            self._auto_sent_at = None
+            return
+        if not yellow_alert(self.coordinator):
+            return
+        current = now()
+        if self._yellow_since is None:
+            self._yellow_since = current
+        if self._request or current - self._yellow_since >= YELLOW_AUTO_SNOOZE_SECONDS:
+            return
+        if alert_snoozed(self.coordinator) is True:
+            self._auto_sent_at = None
+            return
+        if (
+            self._auto_sent_at is not None
+            and current - self._auto_sent_at < AUTO_RETRY_SECONDS
+        ):
+            return
+        self._auto_sent_at = current
+        try:
+            await pause_alert_sound(self.coordinator)
+        except (OwletError, ClientError, TimeoutError, ValueError, asyncio.CancelledError):
+            _LOGGER.warning("Owlet yellow auto-snooze was not confirmed")
+        if self.hass is not None:
+            self.async_write_ha_state()
 
     async def async_start_away(self) -> None:
         """An explicit action; ordinary switch changes never start Away."""
@@ -131,16 +196,22 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
     async def async_will_remove_from_hass(self) -> None:
         if self._request:
             self._request.cancel()
+        if self._auto_task:
+            self._auto_task.cancel()
         await super().async_will_remove_from_hass()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         if self._request:
             self._request.cancel()
+        if self._auto_task:
+            self._auto_task.cancel()
         await self.entity_description.turn_on_fn(self.sock)(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         if self._request:
             self._request.cancel()
+        if self._auto_task:
+            self._auto_task.cancel()
         await self.entity_description.turn_off_fn(self.sock)(False)

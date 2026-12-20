@@ -16,10 +16,20 @@ from .coordinator import OwletCoordinator
 from .request import HEALTH_ALERTS, ObservedRequest, decode_object
 
 _DISCONNECT_ONLY = 0x10
+YELLOW_AUTO_SNOOZE_SECONDS = 300
+AUTO_RETRY_SECONDS = 8
 _NOT_READY = (
     "Check the child, sock and Dream. Snooze requires fresh data, monitoring on "
     "and only a sock disconnect alert."
 )
+_YELLOW_FLAGS = ("SOCK_DISCON_ALRT", "SOCK_OFF")
+_BLOCKING_ALERTS = (*HEALTH_ALERTS, "CRIT_OX_ALRT", "LOST_POWER_ALRT", "CRIT_BATT_ALRT")
+_OPTIONAL_ALERTS = ("CRIT_OX_ALRT", "LOST_POWER_ALRT", "CRIT_BATT_ALRT")
+
+
+def now() -> float:
+    """Wall clock used by snooze timing; tests patch ``time.time``."""
+    return time.time()
 
 
 def _vitals(coordinator: OwletCoordinator) -> dict:
@@ -28,7 +38,7 @@ def _vitals(coordinator: OwletCoordinator) -> dict:
     if sock.version != 3 or not coordinator.last_update_success:
         return {}
     stamp = coordinator.vitals_updated_at
-    if stamp is None or not 0 <= time.time() - stamp.timestamp() <= 30:
+    if stamp is None or not 0 <= now() - stamp.timestamp() <= 30:
         return {}
     data = decode_object(sock.raw_properties["REAL_TIME_VITALS"])
     if type(data.get("chg")) is not int or data["chg"] != 0:
@@ -40,6 +50,56 @@ def alert_snoozed(coordinator: OwletCoordinator) -> bool | None:
     """Only an explicit integer from the base establishes snooze state."""
     value = _vitals(coordinator).get("aps")
     return bool(value) if type(value) is int and value in (0, 1) else None
+
+
+def _raw_flag(coordinator: OwletCoordinator, name: str) -> bool | None:
+    """Read an explicit 0/1 alert flag; missing optional flags count as off."""
+    raw = coordinator.sock.raw_properties
+    if name not in raw:
+        return False if name in _OPTIONAL_ALERTS else None
+    prop = raw.get(name)
+    value = prop.get("value") if isinstance(prop, dict) else None
+    if type(value) not in (int, bool) or value not in (0, 1, False, True):
+        return None
+    return bool(value)
+
+
+def yellow_alert(coordinator: OwletCoordinator) -> bool:
+    """True only for a fresh yellow sock alert with no higher-priority alarm."""
+    data = _vitals(coordinator)
+    if type(data.get("bso")) is not int or data["bso"] != 1:
+        return False
+    if type(data.get("aps")) is not int or data["aps"] not in (0, 1):
+        return False
+    if type(data.get("alrt")) is not int or data["alrt"] == 0:
+        return False
+    command = coordinator.sock.raw_properties.get("ALRT_PAUSE_CMD")
+    if not isinstance(command, dict) or command.get("read_only") is not False:
+        return False
+    yellow = False
+    for name in _YELLOW_FLAGS:
+        value = _raw_flag(coordinator, name)
+        if value is None:
+            return False
+        yellow = yellow or value
+    if not yellow:
+        return False
+    return all(_raw_flag(coordinator, name) is False for name in _BLOCKING_ALERTS)
+
+
+def yellow_cleared(coordinator: OwletCoordinator) -> bool:
+    """Reset the five-minute window only when yellow is definitely gone."""
+    data = _vitals(coordinator)
+    if data and (data.get("chg") not in (0, None) or data.get("bso") == 0):
+        return True
+    if coordinator.sock.properties.get("charging") not in (0, None):
+        return True
+    if coordinator.sock.properties.get("base_station_on") == 0:
+        return True
+    if not data:
+        return False
+    flags = [_raw_flag(coordinator, name) for name in _YELLOW_FLAGS]
+    return all(flag is False for flag in flags)
 
 
 def _eligible(coordinator: OwletCoordinator) -> bool:
@@ -93,7 +153,7 @@ class SnoozeRequest(ObservedRequest):
                         raise ServiceValidationError(_NOT_READY)
 
             before = coordinator.vitals_updated_at
-            sent = int(time.time())
+            sent = int(now())
             self.attempted = True
             await self._write(
                 sock.api.post_command(
@@ -119,3 +179,15 @@ class SnoozeRequest(ObservedRequest):
             raise HomeAssistantError(self.unconfirmed) from None
         finally:
             unsubscribe()
+
+
+async def pause_alert_sound(coordinator: OwletCoordinator) -> None:
+    """Send Dream's native 60-second pause without waiting for another poll."""
+    sock = coordinator.sock
+    sent = int(now())
+    async with asyncio.timeout(15):
+        await sock.api.post_command(
+            sock.serial,
+            "ALRT_PAUSE_CMD",
+            {"datapoint": {"metadata": {}, "value": json.dumps({"ts": sent})}},
+        )

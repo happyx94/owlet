@@ -539,5 +539,109 @@ class SnoozeChecks(CommandChecks):
         self.check_result("unconfirmed")
 
 
+class AutoSnoozeChecks(CommandChecks):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        now = self.enterContext(patch("custom_components.owlet.snooze.time"))
+        now.time.return_value = self.ts
+        self.api.props["ALRT_PAUSE_CMD"] = {"read_only": False}
+        self.api.props["LOW_BATT_ALRT"] = {"value": 0}
+        self.api.props["LOST_POWER_ALRT"] = {"value": 0}
+        self.results = []
+
+        @callback
+        def receive(event):
+            self.results.append(dict(event.data))
+
+        self.addCleanup(self.hass.bus.async_listen("owlet_snooze_result", receive))
+        await self.poll(-1, alrt=0, aps=0)
+
+    async def yellow(self, offset=-1, **flags):
+        self.api.props["SOCK_DISCON_ALRT"]["value"] = flags.pop("disconnect", 1)
+        self.api.props["SOCK_OFF"]["value"] = flags.pop("sock_off", 0)
+        alrt = flags.pop("alrt", 16)
+        aps = flags.pop("aps", 0)
+        for name, value in flags.items():
+            self.api.props[name] = {"value": value}
+        await self.poll(offset, alrt=alrt, aps=aps, bso=1, chg=0)
+
+    async def auto(self):
+        await self.switch.async_auto_snooze()
+
+    async def test_disconnect_pauses_on_the_same_poll(self):
+        await self.yellow()
+        await self.auto()
+        self.assertEqual(await self.control(), ("ALRT_PAUSE_CMD", {"ts": self.ts}))
+        self.assertEqual(len(self.api.writes), 1)
+        self.assertFalse(self.results)
+        self.assertEqual(self.switch.extra_state_attributes["yellow_auto_snooze_remaining"], 300)
+
+    async def test_sock_off_is_treated_as_yellow(self):
+        await self.yellow(disconnect=0, sock_off=1, alrt=32)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+
+    async def test_low_battery_alone_does_not_snooze(self):
+        await self.yellow(disconnect=0, alrt=4, LOW_BATT_ALRT=1)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+        self.assertNotIn("yellow_auto_snooze_remaining", self.switch.extra_state_attributes)
+
+    async def test_red_or_mixed_alerts_never_snooze(self):
+        for name in ("HIGH_HR_ALRT", "LOW_HR_ALRT", "HIGH_OX_ALRT", "LOW_OX_ALRT",
+                     "LOST_POWER_ALRT"):
+            await self.yellow(**{name: 1})
+            await self.auto()
+            self.api.props[name]["value"] = 0
+        self.assertFalse(self.api.writes)
+
+    async def test_repeats_when_the_native_pause_ends_within_five_minutes(self):
+        await self.yellow()
+        await self.auto()
+        await self.yellow(aps=1)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+        await self.yellow(aps=0)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+
+    async def test_stops_after_five_minutes_until_yellow_clears(self):
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        await self.yellow()
+        await self.auto()
+        clock.time.return_value = self.ts + 300
+        await self.yellow(offset=300)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+        self.assertEqual(self.switch.extra_state_attributes["yellow_auto_snooze_remaining"], 0)
+        await self.yellow(offset=300, disconnect=0, alrt=0)
+        await self.auto()
+        self.assertNotIn("yellow_auto_snooze_remaining", self.switch.extra_state_attributes)
+        await self.yellow(offset=300)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+
+    async def test_coordinator_update_starts_the_pause_immediately(self):
+        await self.yellow()
+        self.switch._handle_coordinator_update()
+        async with asyncio.timeout(1):
+            await self.switch._auto_task
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertFalse(self.results)
+
+    async def test_stale_or_manual_request_does_not_auto_snooze(self):
+        await self.yellow()
+        await self.poll(-31, alrt=16, aps=0)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+        await self.yellow()
+        self.switch._request = object()
+        await self.auto()
+        self.assertFalse(self.api.writes)
+        self.switch._request = None
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

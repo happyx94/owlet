@@ -1,6 +1,15 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.2 (2026-12-20)
+
+- Automatically snooze yellow Dream Sock alerts (sock disconnect or sock off)
+  for up to five minutes. The pause is requested on the same poll that first
+  sees the yellow alert, then repeated when the native 60-second pause ends.
+- Never auto-snooze red health alerts, low battery, lost power, or mixed
+  higher-priority alarms. Manual `owlet.snooze` stays a confirmed one-shot.
+- Eight new offline checks; no live alarm-delivery test.
+
 ## 2026.12.1 (2026-12-20)
 
 - Add a read-only **Alert snoozed** sensor on compatible V3 bases.

@@ -8,13 +8,16 @@
 [![hacs][hacsbadge]][hacs]
 [![Project Maintenance][maintenance-shield]][user_profile]
 
-A custom component for the Owlet smart sock.
+Home Assistant integration for Owlet Smart Sock and Dream Sock. This fork adds a
+read-only **Recovery Mode** sensor and a confirmed **Start Away** action for
+compatible Dream Sock bases. [Install with HACS](#installation).
 
 ## Fork and AI disclaimer
 
-This is an **unofficial, experimental maintenance fork** of
-[ryanbdclark/owlet](https://github.com/ryanbdclark/owlet), whose repository is
-archived. We are working on this fork **with the aid of AI**. AI-assisted changes
+This **unofficial, experimental fork** builds on
+[jensdufour/owlet](https://github.com/jensdufour/owlet), which maintains the
+archived [ryanbdclark/owlet](https://github.com/ryanbdclark/owlet) integration.
+We are working on this fork **with the aid of AI**. AI-assisted changes
 are reviewed and tested, but that does not guarantee correctness or reliability.
 Original authors retain their attribution and the existing Apache-2.0 license.
 
@@ -24,14 +27,54 @@ use it for medical decisions, as a safety system, or as your sole alarm.** Keep
 using the official Owlet hardware/app and the manufacturer's instructions.
 Installing this integration does not validate medical accuracy or alarm delivery.
 
+## Supervised Away
+
+**Away stops all Owlet health alerts, not just disconnect alerts.** It is not a timed snooze.
+Use only during direct care. Resume manually and verify fresh readings in
+Dream. The collector keeps polling, but readings are not guaranteed.
+
+The read-only **Recovery mode** sensor reports the current Dream V3
+`REAL_TIME_VITALS.mrs` value. Missing, stale or invalid data is unavailable.
+The sensor has been observed on a live base. **The command has only been tested
+offline.** Firmware and cloud support may vary.
+
+While the sock is still connected, use a dashboard button with an explicit
+confirmation, never a state trigger. Replace `switch.example_base_station_on`
+with your Owlet base switch:
+
+```yaml
+type: button
+name: Start Away
+tap_action:
+  action: perform-action
+  perform_action: owlet.start_away
+  target:
+    entity_id: switch.example_base_station_on
+  data:
+    confirm_stop_alerts: true
+  confirmation:
+    text: Stop all health alerts and disable Recovery Mode for this session? Resume manually.
+hold_action:
+  action: none
+```
+
+The action checks one connected base, waits for a new poll, requests a pause
+and waits for a newer sample showing the base off. If recovery is still on,
+it sends one `mon_recovery` request and checks both the matching cloud
+acknowledgment and newer telemetry. The switch attribute `away_request`
+reports pending, confirmed or unconfirmed. On error, check the base and
+Dream → Sock Control Hub. Regular switch operations do not start Away.
+No startup, reconnect, alarm or retry handler sends a command. Configure an
+independent return reminder; this integration does not schedule a restart.
+
 ## Installation
 
 Requires Home Assistant **2026.9.4 or newer**. The integration keeps the `owlet`
 domain: do not install the upstream and this fork side by side.
 
-1. Back up Home Assistant. In HACS, add `https://github.com/jensdufour/owlet`
+1. Back up Home Assistant. In HACS, add `https://github.com/happyx94/owlet`
 	under **Custom repositories**, category **Integration**.
-2. Download **Owlet** from this fork, then restart Home Assistant Core.
+2. Download **Owlet** from `happyx94/owlet`, then restart Home Assistant Core.
 3. Open **Settings > Devices & services > Add integration > Owlet Smart Sock**.
 	Select `europe` for an EU account, otherwise `world`, and enter your Owlet login.
 
@@ -40,6 +83,11 @@ registry. Replace only the HACS source/package. Existing account identities migr
 to include the region; device/entity unique IDs remain unchanged. If HACS refuses
 two repositories for the same domain, remove the old HACS download first, install
 the fork before restarting, and do not delete the configured integration.
+
+For manual installation, extract [owlet.zip](https://github.com/happyx94/owlet/releases/latest/download/owlet.zip)
+into `custom_components/owlet/` and restart Core. Back up the old component
+first. To roll back, restore that directory and restart Core. **Installing an
+upstream release replaces the Away feature.**
 
 The password is used for sign-in, not saved by this integration. HA stores the
 account and refresh tokens in its own config-entry storage; protect HA backups.
@@ -55,14 +103,14 @@ The `Owlet` integration offers integration with the Owlet Smart Sock cloud servi
 
 This integration provides the following entities:
 
-- Binary sensors - charging status, high heart rate alert, low heart rate alert, high oxygen alert, low oxygen alert, low battery alert, lost power alert, sock diconnected alert, and sock status.
+- Binary sensors - charging status, high heart rate alert, low heart rate alert, high oxygen alert, low oxygen alert, low battery alert, lost power alert, sock disconnected alert, sock status and V3 Recovery Mode.
 - Sensors - battery level, oxygen saturation, oxygen saturation 10 minute average, heart rate, battery time remaining, signal strength, and skin temperature.
 - Where the device exposes them: sleep state, awake state, movement, and a
 	diagnostic **Last cloud update** timestamp for V3 socks.
 
 The existing base-station switch and its charging restriction are retained;
-stale vitals do not prevent an explicit manual switch action. No alarm-silencing controls,
-automatic device restarts, or baby-care automations are added.
+stale vitals do not prevent an explicit manual switch action. The separate
+Away action requires fresh data and never runs on a disconnect or reconnect.
 
 ## Options
 
@@ -83,28 +131,26 @@ shared vitals timestamp and does not get this freshness check.
 This detects stale V3 vitals; it does **not** repair an upstream cloud/base-station
 freeze. Old samples while charging or monitoring is off are normal. Sensor
 support varies by model, firmware, region and app. Camera support, next sleep
-windows, recovery-mode controls and the upstream transient charging/battery spike
+windows and the upstream transient charging/battery spike
 remain outside this release. Long-running active monitoring, real token expiry,
 world-region accounts and physical alarm delivery have not been live-validated.
 
 ## Development and verification
 
-Version `2026.10.1` has eleven isolated regressions using actual HA `2026.9.4`
-classes and Python `3.14.6`. They cover modern options/coordinator APIs, token and
-reauthentication handling, region migration, retry behavior and sparse/stale data.
-A bounded EU sign-in/device/property check passed for one charging V3 sock; this
-is not an active-monitoring or medical validation. `pyowletapi==2025.4.1` is pinned
-deliberately to the upstream's reverted version, not its incompatible release pin.
+The 11 runtime checks and 16 Away checks use native Home Assistant classes.
+The Away tests use an offline transport, not a live account or station.
+Run both suites under Home Assistant 2026.9.4 or 2026.12.2:
 
 ```sh
 python -m pip install homeassistant==2026.9.4 pyowletapi==2025.4.1
 python tests/check_runtime.py
+python tests/check_away.py
 ```
 
 Run in an isolated Linux environment with Python 3.14, not in your production HA
 environment. The workflow also runs the native checks inside HA's release image.
 The older `test_*.py` files are inherited HA Core fixtures, not a standalone test
-suite; this fork's runnable regression entry point is `tests/check_runtime.py`.
+suite.
 
 HACS branding is bundled at `custom_components/owlet/brand/icon.png`. The icon is
 the original Owlet asset from [Home Assistant brands](https://github.com/home-assistant/brands/blob/03dcc9c3436e48c295fe9ca3055ee5ddfda47cb3/custom_integrations/owlet/icon.png),
@@ -112,21 +158,21 @@ not a replacement logo. Keep it in the integration and release archive; HACS can
 no longer rely on the centrally hosted Owlet brand.
 
 For a release, validate the changes, commit and tag them, then attach `owlet.zip`
-created with `git archive --format=zip <tag>:custom_components/owlet` to that
+created with `git archive --format=zip -o owlet.zip <tag>:custom_components/owlet` to that
 GitHub release. HACS installs the published archive. Report reproducible failures
-in [this fork's issues](https://github.com/jensdufour/owlet/issues).
+in [this fork's issues](https://github.com/happyx94/owlet/issues).
 
 ---
 
-[commits-shield]: https://img.shields.io/github/commit-activity/w/jensdufour/owlet?style=for-the-badge
-[commits]: https://github.com/jensdufour/owlet/commits/main
+[commits-shield]: https://img.shields.io/github/commit-activity/w/happyx94/owlet?style=for-the-badge
+[commits]: https://github.com/happyx94/owlet/commits/main
 [hacs]: https://github.com/hacs/integration
 [hacsbadge]: https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge
 [license]: LICENSE
-[license-shield]: https://img.shields.io/github/license/jensdufour/owlet.svg?style=for-the-badge
+[license-shield]: https://img.shields.io/github/license/happyx94/owlet.svg?style=for-the-badge
 [maintenance-shield]: https://img.shields.io/badge/status-experimental%20AI--assisted%20fork-orange.svg?style=for-the-badge
-[releases-shield]: https://img.shields.io/github/release/jensdufour/owlet.svg?style=for-the-badge
-[releases]: https://github.com/jensdufour/owlet/releases
-[user_profile]: https://github.com/jensdufour
+[releases-shield]: https://img.shields.io/github/release/happyx94/owlet.svg?style=for-the-badge
+[releases]: https://github.com/happyx94/owlet/releases
+[user_profile]: https://github.com/happyx94
 [add-integration]: https://my.home-assistant.io/redirect/config_flow_start?domain=owlet
 [add-integration-badge]: https://my.home-assistant.io/badges/config_flow_start.svg

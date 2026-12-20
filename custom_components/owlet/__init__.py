@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 import logging
+from typing import TYPE_CHECKING
 
 from aiohttp import ClientError
 from pyowletapi.api import OwletAPI
@@ -16,6 +17,7 @@ from pyowletapi.exceptions import (
     OwletPasswordError,
 )
 from pyowletapi.sock import Sock
+import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -25,16 +27,49 @@ from homeassistant.const import (
     CONF_USERNAME,
     Platform,
 )
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    ServiceValidationError,
+)
+from homeassistant.helpers import service
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_OWLET_EXPIRY, CONF_OWLET_REFRESH, DOMAIN, POLLING_INTERVAL, SUPPORTED_VERSIONS
 from .coordinator import OwletCoordinator
 
+if TYPE_CHECKING:
+    from .switch import OwletBaseSwitch
+
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.SWITCH]
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Use HA's entity permissions and require one explicitly selected base."""
+
+    async def start_away(entity: OwletBaseSwitch, call: ServiceCall) -> None:
+        if (
+            not call.context.user_id
+            or call.context.parent_id
+            or set(call.data) != {"entity_id", "confirm_stop_alerts"}
+            or call.data["entity_id"] != [entity.entity_id]
+        ):
+            raise ServiceValidationError("Start Away directly for one Owlet base switch.")
+        await entity.async_start_away()
+
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        "start_away",
+        entity_domain=Platform.SWITCH,
+        schema={vol.Required("confirm_stop_alerts"): vol.All(bool, True)},
+        func=start_away,
+    )
+    return True
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

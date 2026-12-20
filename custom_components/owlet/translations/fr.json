@@ -1,4 +1,15 @@
 {
+    "services": {
+        "start_away": {
+            "name": "Activer le mode absence",
+            "description": "Suspend la surveillance et demande la désactivation du mode de récupération pour cette session. Reprenez la surveillance manuellement.",
+            "fields": {
+                "confirm_stop_alerts": {
+                    "name": "Je confirme que toutes les alertes de santé seront suspendues."
+                }
+            }
+        }
+    },
     "config": {
         "step": {
             "user": {
@@ -40,6 +51,9 @@
     },
     "entity": {
         "binary_sensor": {
+            "recovery_mode": {
+                "name": "Mode de récupération"
+            },
             "charging": {
                 "name": "En charge"
             },

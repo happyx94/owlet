@@ -16,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN
 from .coordinator import OwletCoordinator
 from .entity import OwletBaseEntity
+from .recovery import away_blocker, recovery_mode
 
 
 @dataclass(kw_only=True)
@@ -114,6 +115,8 @@ async def async_setup_entry(
 
         if OwletAwakeSensor.entity_description.key in coordinator.sock.properties:
             sensors.append(OwletAwakeSensor(coordinator))
+        if coordinator.sock.version == 3:
+            sensors.append(OwletRecoverySensor(coordinator))
 
     async_add_entities(sensors)
 
@@ -136,6 +139,33 @@ class OwletBinarySensor(OwletBaseEntity, BinarySensorEntity):
         """Return true if the binary sensor is on."""
 
         return self.sock.properties.get(self.entity_description.key)
+
+
+class OwletRecoverySensor(OwletBinarySensor):
+    """Expose observed state only, never the state requested by a command."""
+
+    entity_description = OwletBinarySensorEntityDescription(
+        key="recovery_mode",
+        translation_key="recovery_mode",
+        icon="mdi:restart",
+        available_during_charging=False,
+    )
+
+    def __init__(self, coordinator: OwletCoordinator) -> None:
+        super().__init__(coordinator, self.entity_description)
+
+    @property
+    def available(self) -> bool:
+        return self.is_on is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        return recovery_mode(self.coordinator)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str]:
+        blocker = away_blocker(self.coordinator)
+        return {"away_blocked_by": blocker} if blocker else {}
 
 
 class OwletAwakeSensor(OwletBinarySensor):

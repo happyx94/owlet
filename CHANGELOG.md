@@ -1,6 +1,16 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.0 (2026-12-19)
+
+- Add read-only Recovery Mode status for compatible V3 Dream Sock bases.
+- Add the user-confirmed `owlet.start_away` action. It requests a pause and
+  disables automatic recovery for the session only after observing the pause.
+  **All health alerts stop while paused. Resume manually.**
+- Add 16 offline Away checks. Live command acceptance is not verified.
+- Based on [jensdufour/owlet](https://github.com/jensdufour/owlet) v2026.10.2
+  plus its English reauthentication correction.
+
 ## 2026.10.2 (2026-10-26)
 
 - Bundle the original Owlet icon for HACS branding validation after its removal

@@ -1,0 +1,10 @@
+start_away:
+  target:
+    entity:
+      integration: owlet
+      domain: switch
+  fields:
+    confirm_stop_alerts:
+      required: true
+      selector:
+        boolean:

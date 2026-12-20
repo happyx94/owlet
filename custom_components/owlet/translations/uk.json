@@ -1,4 +1,15 @@
 {
+  "services": {
+    "start_away": {
+      "name": "Режим відсутності",
+      "description": "Призупинити моніторинг і вимкнути режим відновлення на цей сеанс. Увімкніть моніторинг вручну.",
+      "fields": {
+        "confirm_stop_alerts": {
+          "name": "Я підтверджую зупинку всіх сповіщень про здоров’я."
+        }
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -40,6 +51,9 @@
   },
   "entity": {
     "binary_sensor": {
+      "recovery_mode": {
+        "name": "Режим відновлення"
+      },
       "charging": {
         "name": "Charging"
       },

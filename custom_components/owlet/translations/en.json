@@ -1,4 +1,15 @@
 {
+    "services": {
+        "start_away": {
+            "name": "Start Away",
+            "description": "Pause monitoring and request Recovery Mode off for this session. Resume manually on return.",
+            "fields": {
+                "confirm_stop_alerts": {
+                    "name": "I understand all health alerts will stop."
+                }
+            }
+        }
+    },
     "config": {
         "abort": {
             "already_configured": "Device already configured",
@@ -30,6 +41,9 @@
     },
     "entity": {
         "binary_sensor": {
+            "recovery_mode": {
+                "name": "Recovery mode"
+            },
             "awake": {
                 "name": "Awake"
             },

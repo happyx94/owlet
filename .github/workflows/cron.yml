@@ -20,7 +20,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work:ro" -w /work \
             --entrypoint /bin/sh ghcr.io/home-assistant/home-assistant:2026.9.4 \
-            -c 'pip install --no-deps --target /tmp/owlet-deps pyowletapi==2025.4.1 && PYTHONPATH=/tmp/owlet-deps python tests/check_runtime.py'
+            -c 'pip install --no-deps --target /tmp/owlet-deps pyowletapi==2025.4.1 && export PYTHONPATH=/tmp/owlet-deps && python tests/check_runtime.py && python tests/check_away.py'
   hassfest:
     name: "Hassfest validation"
     runs-on: "ubuntu-latest"

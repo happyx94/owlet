@@ -1,6 +1,11 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.4 (2026-12-20)
+
+- Hold the `owlet_auto_snooze` event until Home Assistant has finished
+  starting, so the first push is not lost during a restart.
+
 ## 2026.12.3 (2026-12-20)
 
 - Auto-snooze low-battery alerts as well as yellow sock alerts. Battery

@@ -15,7 +15,8 @@ from pyowletapi.sock import Sock
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -98,6 +99,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self._auto_sent_at: float | None = None
         self._auto_task: asyncio.Task | None = None
         self._auto_notified = False
+        self._pending_reason: str | None = None
 
     @property
     def is_on(self) -> bool:
@@ -139,6 +141,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         if quiet_cleared(self.coordinator):
             self._auto_sent_at = None
             self._auto_notified = False
+            self._pending_reason = None
             return
         if not quiet_alert(self.coordinator):
             return
@@ -154,15 +157,8 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         battery = quiet_reason(self.coordinator) in ("low_battery", "yellow_low_battery")
         if self._request or not (yellow_active or battery):
             return
-        if not self._auto_notified and self.hass is not None:
-            self._auto_notified = True
-            self.hass.bus.async_fire(
-                "owlet_auto_snooze",
-                {
-                    "entity_id": self.entity_id,
-                    "reason": quiet_reason(self.coordinator),
-                },
-            )
+        if not self._auto_notified:
+            self._emit_auto_snooze(quiet_reason(self.coordinator))
         if alert_snoozed(self.coordinator) is True:
             self._auto_sent_at = None
             return
@@ -178,6 +174,32 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             _LOGGER.warning("Owlet auto-snooze was not confirmed")
         if self.hass is not None:
             self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STARTED, self._flush_auto_snooze_event
+            )
+        )
+
+    @callback
+    def _flush_auto_snooze_event(self, _event: Event) -> None:
+        if self._pending_reason and not self._auto_notified:
+            self._emit_auto_snooze(self._pending_reason)
+
+    def _emit_auto_snooze(self, reason: str | None) -> None:
+        if not reason or self.hass is None:
+            return
+        if not self.hass.is_running:
+            self._pending_reason = reason
+            return
+        self._auto_notified = True
+        self._pending_reason = None
+        self.hass.bus.async_fire(
+            "owlet_auto_snooze",
+            {"entity_id": self.entity_id, "reason": reason},
+        )
 
     async def async_start_away(self) -> None:
         """An explicit action; ordinary switch changes never start Away."""

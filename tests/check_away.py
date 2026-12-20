@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.core import Context, CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers.entity_platform import DATA_DOMAIN_PLATFORM_ENTITIES
 from pyowletapi.api import OwletAPI
@@ -66,6 +66,7 @@ class CommandChecks(unittest.IsolatedAsyncioTestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.hass = HomeAssistant(directory.name)
+        self.hass.state = CoreState.running
         self.hass.auth = Mock()
         self.user = Mock(is_admin=False)
         self.user.permissions.check_entity.return_value = True

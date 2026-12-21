@@ -1,6 +1,16 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.6 (2026-12-21)
+
+- Detect yellow alarms from more than the sock-disconnect and sock-off flags:
+  medium-priority preview, low-integrity readings, lost sock connection,
+  invalid vitals, the disconnect alert bit, and heart rate plus oxygen that
+  stay frozen for 60 seconds. A yellow alarm can sound while those two flags
+  stay off.
+- Do not block auto-snooze just because a health-alert property is missing or
+  null. An explicit red alert still blocks it.
+
 ## 2026.12.5 (2026-12-20)
 
 - Turn monitoring off when the sock battery is 2% or lower, and emit one

@@ -8,11 +8,11 @@
 [![hacs][hacsbadge]][hacs]
 [![Project Maintenance][maintenance-shield]][user_profile]
 
-Home Assistant integration for Owlet Smart Sock and Dream Sock. This fork adds a
-read-only **Recovery Mode** and **Alert snoozed** sensors, plus confirmed
-**Start Away** and **Snooze disconnect sound** actions for
-compatible Dream Sock bases. Compatible V3 bases also auto-snooze yellow
-and low-battery alerts. [Install with HACS](#installation).
+Home Assistant integration for Owlet Smart Sock and Dream Sock. This fork adds
+read-only **Recovery Mode** and **Alert snoozed** sensors, confirmed **Start Away**
+and **Snooze disconnect sound** actions, V3 auto-snooze for yellow and
+low-battery alerts, and a critical-battery monitoring stop.
+[Install with HACS](#installation).
 
 ## Fork and AI disclaimer
 
@@ -56,8 +56,10 @@ preflight or a pause made outside HA.
 
 ## Yellow and battery auto-snooze
 
-On compatible V3 bases, yellow sock disconnect or sock-off alerts are snoozed
-automatically for up to five minutes. Low-battery alerts above 2% are snoozed
+On compatible V3 bases, yellow alerts are snoozed automatically for up to five
+minutes. Yellow includes sock disconnect, sock off, a medium-priority preview
+alarm, a low-integrity reading, a lost sock connection, invalid vitals, and
+heart rate plus oxygen that stay frozen for 60 seconds. Low-battery alerts above 2% are snoozed
 until charging starts or the alert clears. At 2% battery or lower, monitoring
 is turned off. **All health alerts stop while monitoring is off.** If Recovery
 Mode turns monitoring back on while the battery is still critical, it is
@@ -68,7 +70,8 @@ again when that pause ends. The base light still shows a snoozed alert.
 The first pause of an episode emits `owlet_auto_snooze` with `entity_id` and
 `reason` (`yellow`, `low_battery`, or `yellow_low_battery`). A critical-battery
 stop emits `owlet_critical_battery` once with `entity_id` and `battery`. Later
-repeats do not emit another event.
+repeats do not emit another event. While a yellow auto-snooze window is open,
+the base switch reports `yellow_auto_snooze_remaining` in seconds.
 
 Auto-snooze does not run for red heart-rate or oxygen alerts, lost power,
 charging, or stale data. It does not change monitoring or Recovery Mode, and
@@ -145,30 +148,35 @@ account and refresh tokens in its own config-entry storage; protect HA backups.
 Never post passwords, tokens, device serials, raw cloud responses or unredacted
 diagnostics in an issue.
 
-
-<!---->
-
 ## Usage
 
-The `Owlet` integration offers integration with the Owlet Smart Sock cloud service. This provides sensors such as heart rate, oxygen saturation, charge percentage.
+The integration polls the Owlet cloud and exposes sock readings, alerts, and
+the base-station switch.
 
-This integration provides the following entities:
+Binary sensors, when the device reports them:
 
-- Binary sensors - charging status, high heart rate alert, low heart rate alert, high oxygen alert, low oxygen alert, low battery alert, lost power alert, sock disconnected alert, sock status and V3 Recovery Mode and Alert snoozed.
-- Sensors - battery level, oxygen saturation, oxygen saturation 10 minute average, heart rate, battery time remaining, signal strength, and skin temperature.
-- Where the device exposes them: sleep state, awake state, movement, and a
-	diagnostic **Last cloud update** timestamp for V3 socks.
+- Charging, awake, sock off
+- High/low heart rate, high/low/critical oxygen, low/critical battery, lost
+  power, sock disconnected
+- On V3 bases: Recovery Mode and Alert snoozed
 
-The existing base-station switch and its charging restriction are retained;
-stale vitals do not prevent an explicit manual switch action. The separate
-Away action requires fresh data and never runs on a disconnect or reconnect.
+Sensors, when the device reports them:
+
+- Battery percentage, battery remaining, oxygen saturation, oxygen 10-minute
+  average, heart rate, signal strength, skin temperature
+- Sleep state, movement, movement bucket
+- Diagnostic **Last cloud update** timestamp on V3 socks
+
+The **Base station on** switch keeps its charging restriction. Stale vitals do
+not block an explicit manual switch action. **Start Away** and **Snooze
+disconnect sound** require fresh data and a direct confirmed call.
 
 ## Options
 
-- Seconds between polling - Number of seconds between each call for data from the owlet cloud service, default is 5 seconds.
-- Minimum 5 seconds. Saving a changed interval reloads only the Owlet entry.
-	Ordinary token refreshes do not reload it. Cloud operations time out after
-	30 seconds; temporary connection/discovery failures use HA's native retry path.
+- Seconds between polling. Default is 5 seconds; minimum is 5 seconds.
+- Saving a changed interval reloads only the Owlet entry. Ordinary token
+  refreshes do not reload it. Cloud operations time out after 30 seconds;
+  temporary connection/discovery failures use HA's native retry path.
 
 ## Freshness and limitations
 
@@ -188,9 +196,10 @@ world-region accounts and physical alarm delivery have not been live-validated.
 
 ## Development and verification
 
-The 11 runtime, 16 Away, 12 snooze and 8 auto-snooze checks use native Home Assistant classes.
-The command tests use an offline transport, not a live account or station.
-Run both suites under Home Assistant 2026.9.4 or 2026.12.2:
+Agent and maintainer notes are in [AGENTS.md](AGENTS.md). The 11 runtime, 16 Away,
+12 snooze and 10 auto-snooze/critical-battery checks use native Home Assistant
+classes. The command tests use an offline transport, not a live account or
+station. Run both suites under Home Assistant 2026.9.4:
 
 ```sh
 python -m pip install homeassistant==2026.9.4 pyowletapi==2025.4.1
@@ -199,9 +208,9 @@ python tests/check_away.py
 ```
 
 Run in an isolated Linux environment with Python 3.14, not in your production HA
-environment. The workflow also runs the native checks inside HA's release image.
-The older `test_*.py` files are inherited HA Core fixtures, not a standalone test
-suite.
+environment. CI runs the same native checks inside the Home Assistant 2026.9.4
+image, plus hassfest and HACS validation. The older `test_*.py` files are
+inherited HA Core fixtures, not a standalone test suite.
 
 HACS branding is bundled at `custom_components/owlet/brand/icon.png`. The icon is
 the original Owlet asset from [Home Assistant brands](https://github.com/home-assistant/brands/blob/03dcc9c3436e48c295fe9ca3055ee5ddfda47cb3/custom_integrations/owlet/icon.png),

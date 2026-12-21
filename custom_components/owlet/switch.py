@@ -26,6 +26,7 @@ from .entity import OwletBaseEntity
 from .recovery import AwayRequest
 from .snooze import (
     AUTO_RETRY_SECONDS,
+    FROZEN_READING_SECONDS,
     SnoozeRequest,
     YELLOW_AUTO_SNOOZE_SECONDS,
     alert_snoozed,
@@ -39,6 +40,7 @@ from .snooze import (
     yellow_alert,
     yellow_cleared,
 )
+from .request import decode_object
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -105,6 +107,8 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self._critical_notified = False
         self._critical_pending = False
         self._critical_off_sent_at: float | None = None
+        self._vital_sig: tuple[object, object] | None = None
+        self._vital_changed_at: float | None = None
 
     @property
     def is_on(self) -> bool:
@@ -126,6 +130,26 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             return None
         return max(0, int(YELLOW_AUTO_SNOOZE_SECONDS - (now() - self._yellow_since)))
 
+    def _readings_frozen(self) -> bool:
+        data = decode_object(
+            self.sock.raw_properties.get("REAL_TIME_VITALS", {})
+        )
+        sig = (data.get("hr"), data.get("ox"))
+        current = now()
+        if sig != self._vital_sig:
+            self._vital_sig = sig
+            self._vital_changed_at = current
+            return False
+        if self._vital_changed_at is None:
+            self._vital_changed_at = current
+            return False
+        hr, ox = sig
+        if type(hr) not in (int, float) or type(ox) not in (int, float):
+            return False
+        if hr == 0 or ox == 0:
+            return False
+        return current - self._vital_changed_at >= FROZEN_READING_SECONDS
+
     @callback
     def _handle_coordinator_update(self) -> None:
         if not self._request and (self.is_on or self.sock.properties.get("charging")):
@@ -143,17 +167,18 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         """Pause yellow or battery alert sound as soon as a poll reports it."""
         if await self._async_critical_battery_off():
             return
-        if yellow_cleared(self.coordinator):
+        frozen = self._readings_frozen()
+        if yellow_cleared(self.coordinator, frozen):
             self._yellow_since = None
-        if quiet_cleared(self.coordinator):
+        if quiet_cleared(self.coordinator, frozen):
             self._auto_sent_at = None
             self._auto_notified = False
             self._pending_reason = None
             return
-        if not quiet_alert(self.coordinator):
+        if not quiet_alert(self.coordinator, frozen):
             return
         current = now()
-        yellow = yellow_alert(self.coordinator)
+        yellow = yellow_alert(self.coordinator, frozen)
         if yellow and self._yellow_since is None:
             self._yellow_since = current
         yellow_active = (
@@ -161,11 +186,11 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             and self._yellow_since is not None
             and current - self._yellow_since < YELLOW_AUTO_SNOOZE_SECONDS
         )
-        battery = quiet_reason(self.coordinator) in ("low_battery", "yellow_low_battery")
+        battery = quiet_reason(self.coordinator, frozen) in ("low_battery", "yellow_low_battery")
         if self._request or not (yellow_active or battery):
             return
         if not self._auto_notified:
-            self._emit_auto_snooze(quiet_reason(self.coordinator))
+            self._emit_auto_snooze(quiet_reason(self.coordinator, frozen))
         if alert_snoozed(self.coordinator) is True:
             self._auto_sent_at = None
             return

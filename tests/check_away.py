@@ -574,10 +574,13 @@ class AutoSnoozeChecks(CommandChecks):
         self.api.props["SOCK_OFF"]["value"] = flags.pop("sock_off", 0)
         alrt = flags.pop("alrt", 16)
         aps = flags.pop("aps", 0)
-        bat = flags.pop("bat", None)
+        extra = {
+            key: flags.pop(key)
+            for key in ("bat", "hr", "ox", "sc")
+            if key in flags
+        }
         for name, value in flags.items():
             self.api.props[name] = {"value": value}
-        extra = {"bat": bat} if bat is not None else {}
         await self.poll(offset, alrt=alrt, aps=aps, bso=1, chg=0, **extra)
 
     async def auto(self):
@@ -683,6 +686,41 @@ class AutoSnoozeChecks(CommandChecks):
         await self.auto()
         self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
         self.assertFalse(self.critical_events)
+
+    async def test_preview_medium_alarm_snoozes_without_disconnect_flag(self):
+        await self.yellow(disconnect=0, alrt=0, PREVIEW_MED_PRIORITY_ALARM=1)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertEqual(self.auto_events[0]["reason"], "yellow")
+
+    async def test_frozen_vitals_snooze_after_sixty_seconds(self):
+        await self.yellow(disconnect=0, alrt=0, hr=186, ox=100)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts + 60
+        await self.yellow(offset=59, disconnect=0, alrt=0, hr=186, ox=100)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertEqual(self.auto_events[0]["reason"], "yellow")
+
+    async def test_red_preview_blocks_frozen_reading_snooze(self):
+        await self.yellow(disconnect=0, alrt=0, hr=186, ox=100)
+        await self.auto()
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts + 60
+        await self.yellow(
+            offset=59,
+            disconnect=0,
+            alrt=0,
+            hr=186,
+            ox=100,
+            PREVIEW_HIGH_PRIORITY_ALARM=1,
+        )
+        await self.auto()
+        self.assertFalse(self.api.writes)
 
     async def test_stale_or_manual_request_does_not_auto_snooze(self):
         await self.yellow()

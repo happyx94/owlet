@@ -56,7 +56,7 @@ preflight or a pause made outside HA.
 
 ## Yellow and battery auto-snooze
 
-On compatible V3 bases, yellow alerts are snoozed automatically for up to five
+On compatible V3 bases, yellow alerts are snoozed automatically for up to 15
 minutes. Yellow includes sock disconnect, sock off, a medium-priority preview
 alarm, a low-integrity reading, a lost sock connection, invalid vitals, and
 heart rate plus oxygen that stay frozen for 60 seconds. Low-battery alerts above 2% are snoozed
@@ -64,8 +64,10 @@ until charging starts or the alert clears. At 2% battery or lower, monitoring
 is turned off. **All health alerts stop while monitoring is off.** If Recovery
 Mode turns monitoring back on while the battery is still critical, it is
 turned off again. The integration requests Dream’s native
-60-second pause on the same poll that first reports a snoozable alert, then
-again when that pause ends. The base light still shows a snoozed alert.
+60-second pause on the same poll that first reports a snoozable alert, retries
+quickly if the base has not paused yet, and refreshes the pause before that
+minute ends. While a pause may be needed it polls every 2 seconds. The base
+light still shows a snoozed alert.
 
 The first pause of an episode emits `owlet_auto_snooze` with `entity_id` and
 `reason` (`yellow`, `low_battery`, or `yellow_low_battery`). A critical-battery

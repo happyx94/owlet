@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN
+from .const import DOMAIN, FAST_POLLING_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,6 +38,14 @@ class OwletCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=interval),
         )
         self.sock = sock
+        self.scan_interval = interval
+
+    def set_fast_poll(self, enabled: bool) -> None:
+        """Poll faster while a yellow or battery alert may need a pause."""
+        seconds = FAST_POLLING_INTERVAL if enabled else self.scan_interval
+        interval = timedelta(seconds=seconds)
+        if self.update_interval != interval:
+            self.update_interval = interval
 
     @property
     def vitals_updated_at(self) -> datetime | None:

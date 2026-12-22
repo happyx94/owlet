@@ -1,6 +1,13 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.7 (2026-12-22)
+
+- Keep yellow auto-snooze going for up to 15 minutes.
+- Poll every 2 seconds while a yellow or battery alert may need a pause, retry
+  an unconfirmed pause after 2 seconds, and refresh Dream's 60-second pause
+  after 45 seconds so the station does not start sounding between pauses.
+
 ## 2026.12.6 (2026-12-21)
 
 - Detect yellow alarms from more than the sock-disconnect and sock-off flags:

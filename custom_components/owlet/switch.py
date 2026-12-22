@@ -27,7 +27,9 @@ from .recovery import AwayRequest
 from .snooze import (
     AUTO_RETRY_SECONDS,
     FROZEN_READING_SECONDS,
+    REPAUSE_AFTER_SECONDS,
     SnoozeRequest,
+    WATCH_FREEZE_SECONDS,
     YELLOW_AUTO_SNOOZE_SECONDS,
     alert_snoozed,
     battery_percent,
@@ -39,6 +41,7 @@ from .snooze import (
     quiet_reason,
     yellow_alert,
     yellow_cleared,
+    yellow_evidence,
 )
 from .request import decode_object
 
@@ -150,6 +153,28 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             return False
         return current - self._vital_changed_at >= FROZEN_READING_SECONDS
 
+    def _freeze_seconds(self) -> float:
+        if self._vital_changed_at is None or self._vital_sig is None:
+            return 0
+        hr, ox = self._vital_sig
+        if type(hr) not in (int, float) or type(ox) not in (int, float):
+            return 0
+        if hr == 0 or ox == 0:
+            return 0
+        return max(0.0, now() - self._vital_changed_at)
+
+    def _watch_closely(self, frozen: bool) -> bool:
+        if quiet_alert(self.coordinator, frozen) or yellow_evidence(
+            self.coordinator, frozen
+        ):
+            return True
+        data = decode_object(self.sock.raw_properties.get("REAL_TIME_VITALS", {}))
+        if data.get("sc") == 0:
+            return True
+        if data.get("hr") == 0 or data.get("ox") == 0:
+            return True
+        return self._freeze_seconds() >= WATCH_FREEZE_SECONDS
+
     @callback
     def _handle_coordinator_update(self) -> None:
         if not self._request and (self.is_on or self.sock.properties.get("charging")):
@@ -157,6 +182,8 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         super()._handle_coordinator_update()
         if self.hass is None:
             return
+        frozen = self._readings_frozen()
+        self.coordinator.set_fast_poll(self._watch_closely(frozen))
         if self._auto_task is None or self._auto_task.done():
             self._auto_task = self.hass.async_create_task(
                 self.async_auto_snooze(),
@@ -168,6 +195,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         if await self._async_critical_battery_off():
             return
         frozen = self._readings_frozen()
+        self.coordinator.set_fast_poll(self._watch_closely(frozen))
         if yellow_cleared(self.coordinator, frozen):
             self._yellow_since = None
         if quiet_cleared(self.coordinator, frozen):
@@ -191,13 +219,9 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             return
         if not self._auto_notified:
             self._emit_auto_snooze(quiet_reason(self.coordinator, frozen))
-        if alert_snoozed(self.coordinator) is True:
-            self._auto_sent_at = None
-            return
-        if (
-            self._auto_sent_at is not None
-            and current - self._auto_sent_at < AUTO_RETRY_SECONDS
-        ):
+        snoozed = alert_snoozed(self.coordinator) is True
+        wait = REPAUSE_AFTER_SECONDS if snoozed else AUTO_RETRY_SECONDS
+        if self._auto_sent_at is not None and current - self._auto_sent_at < wait:
             return
         self._auto_sent_at = current
         try:

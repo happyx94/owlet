@@ -16,8 +16,10 @@ from .coordinator import OwletCoordinator
 from .request import HEALTH_ALERTS, ObservedRequest, decode_object
 
 _DISCONNECT_ONLY = 0x10
-YELLOW_AUTO_SNOOZE_SECONDS = 300
-AUTO_RETRY_SECONDS = 8
+YELLOW_AUTO_SNOOZE_SECONDS = 900
+AUTO_RETRY_SECONDS = 2
+REPAUSE_AFTER_SECONDS = 45
+WATCH_FREEZE_SECONDS = 20
 CRITICAL_BATTERY_PERCENT = 2
 _NOT_READY = (
     "Check the child, sock and Dream. Snooze requires fresh data, monitoring on "

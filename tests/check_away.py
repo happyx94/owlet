@@ -1,7 +1,7 @@
 """Offline Away and snooze regressions with real HA, Sock and OwletAPI serialization."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -595,7 +595,8 @@ class AutoSnoozeChecks(CommandChecks):
         self.assertEqual(self.auto_events, [{
             "entity_id": "switch.test_base", "reason": "yellow",
         }])
-        self.assertEqual(self.switch.extra_state_attributes["yellow_auto_snooze_remaining"], 300)
+        self.assertEqual(self.switch.extra_state_attributes["yellow_auto_snooze_remaining"], 900)
+        self.assertEqual(self.coordinator.update_interval, timedelta(seconds=2))
 
     async def test_sock_off_is_treated_as_yellow(self):
         await self.yellow(disconnect=0, sock_off=1, alrt=32)
@@ -609,8 +610,8 @@ class AutoSnoozeChecks(CommandChecks):
         self.assertEqual(self.auto_events[0]["reason"], "low_battery")
         clock = patch("custom_components.owlet.snooze.time").start()
         self.addCleanup(patch.stopall)
-        clock.time.return_value = self.ts + 300
-        await self.yellow(offset=300, disconnect=0, alrt=4, LOW_BATT_ALRT=1)
+        clock.time.return_value = self.ts + 900
+        await self.yellow(offset=900, disconnect=0, alrt=4, LOW_BATT_ALRT=1)
         await self.auto()
         self.assertEqual(len(self.api.writes), 2)
         self.assertEqual(len(self.auto_events), 1)
@@ -623,32 +624,68 @@ class AutoSnoozeChecks(CommandChecks):
             self.api.props[name]["value"] = 0
         self.assertFalse(self.api.writes)
 
-    async def test_repeats_when_the_native_pause_ends_within_five_minutes(self):
-        await self.yellow()
-        await self.auto()
-        await self.yellow(aps=1)
-        await self.auto()
-        self.assertEqual(len(self.api.writes), 1)
-        await self.yellow(aps=0)
-        await self.auto()
-        self.assertEqual(len(self.api.writes), 2)
-        self.assertEqual(len(self.auto_events), 1)
-
-    async def test_stops_after_five_minutes_until_yellow_clears(self):
+    async def test_repeats_when_the_native_pause_ends_within_the_window(self):
         clock = patch("custom_components.owlet.snooze.time").start()
         self.addCleanup(patch.stopall)
         clock.time.return_value = self.ts
         await self.yellow()
         await self.auto()
-        clock.time.return_value = self.ts + 300
-        await self.yellow(offset=300)
+        await self.yellow(aps=1)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+        clock.time.return_value = self.ts + 60
+        await self.yellow(offset=60, aps=0)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+        self.assertEqual(len(self.auto_events), 1)
+
+    async def test_refreshes_the_pause_before_the_native_minute_ends(self):
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        await self.yellow()
+        await self.auto()
+        clock.time.return_value = self.ts + 44
+        await self.yellow(offset=44, aps=1)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+        clock.time.return_value = self.ts + 45
+        await self.yellow(offset=45, aps=1)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+        self.assertEqual(len(self.auto_events), 1)
+
+    async def test_retries_an_unconfirmed_pause_after_two_seconds(self):
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        await self.yellow()
+        await self.auto()
+        clock.time.return_value = self.ts + 1
+        await self.yellow(offset=1)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+        clock.time.return_value = self.ts + 2
+        await self.yellow(offset=2)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+
+    async def test_stops_after_fifteen_minutes_until_yellow_clears(self):
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        await self.yellow()
+        await self.auto()
+        clock.time.return_value = self.ts + 900
+        await self.yellow(offset=900)
         await self.auto()
         self.assertEqual(len(self.api.writes), 1)
         self.assertEqual(self.switch.extra_state_attributes["yellow_auto_snooze_remaining"], 0)
-        await self.yellow(offset=300, disconnect=0, alrt=0)
+        await self.yellow(offset=900, disconnect=0, alrt=0)
         await self.auto()
         self.assertNotIn("yellow_auto_snooze_remaining", self.switch.extra_state_attributes)
-        await self.yellow(offset=300)
+        self.assertEqual(self.coordinator.update_interval, timedelta(seconds=5))
+        await self.yellow(offset=900)
         await self.auto()
         self.assertEqual(len(self.api.writes), 2)
 

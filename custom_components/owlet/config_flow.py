@@ -29,8 +29,17 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 
-from .const import DOMAIN, POLLING_INTERVAL, SUPPORTED_VERSIONS
+from .const import (
+    CONF_CRY_ENTITY,
+    CONF_CRY_WINDOW,
+    CRY_WINDOW_SECONDS,
+    DOMAIN,
+    MAX_CRY_WINDOW_SECONDS,
+    POLLING_INTERVAL,
+    SUPPORTED_VERSIONS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -174,18 +183,50 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
     ) -> ConfigFlowResult:
         """Handle options flow."""
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            data = dict(user_input)
+            cry_entity = data.get(CONF_CRY_ENTITY)
+            if isinstance(cry_entity, str) and cry_entity.strip():
+                data[CONF_CRY_ENTITY] = cry_entity.strip()
+            else:
+                data.pop(CONF_CRY_ENTITY, None)
+            return self.async_create_entry(title="", data=data)
 
         schema = vol.Schema(
             {
                 vol.Required(
                     CONF_SCAN_INTERVAL,
-                    default=self.config_entry.options.get(CONF_SCAN_INTERVAL, POLLING_INTERVAL),
+                    default=self.config_entry.options.get(
+                        CONF_SCAN_INTERVAL, POLLING_INTERVAL
+                    ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=5)),
+                vol.Optional(CONF_CRY_ENTITY): EntitySelector(
+                    EntitySelectorConfig(
+                        domain=[
+                            "binary_sensor",
+                            "input_boolean",
+                            "input_datetime",
+                            "sensor",
+                            "event",
+                        ]
+                    )
+                ),
+                vol.Optional(CONF_CRY_WINDOW): vol.All(
+                    vol.Coerce(int), vol.Range(min=0, max=MAX_CRY_WINDOW_SECONDS)
+                ),
             }
         )
+        suggested: dict[str, Any] = {
+            CONF_CRY_WINDOW: self.config_entry.options.get(
+                CONF_CRY_WINDOW, CRY_WINDOW_SECONDS
+            )
+        }
+        if current_cry := self.config_entry.options.get(CONF_CRY_ENTITY):
+            suggested[CONF_CRY_ENTITY] = current_cry
 
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+        )
 
 
 class InvalidAuth(exceptions.HomeAssistantError):

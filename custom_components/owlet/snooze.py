@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json
 import time
 
 from aiohttp import ClientError
 from pyowletapi.exceptions import OwletError
 
-from homeassistant.core import callback
+from homeassistant.core import State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .coordinator import OwletCoordinator
@@ -51,6 +52,8 @@ _OPTIONAL_ALERTS = (
 )
 FROZEN_READING_SECONDS = 60
 _DISCONNECT_BIT = 0x10
+CRY_CLOCK_SKEW_SECONDS = 30
+_BINARY_CRY_DOMAINS = ("binary_sensor", "input_boolean")
 
 
 def now() -> float:
@@ -158,6 +161,73 @@ def yellow_evidence(coordinator: OwletCoordinator, frozen: bool = False) -> bool
 def yellow_alert(coordinator: OwletCoordinator, frozen: bool = False) -> bool:
     """True only for a fresh yellow sock alert with no higher-priority alarm."""
     return bool(_fresh_monitor(coordinator) and yellow_evidence(coordinator, frozen))
+
+
+def recovery_mode_on(coordinator: OwletCoordinator) -> bool:
+    """True only when a fresh V3 sample explicitly reports Recovery Mode on."""
+    data = _vitals(coordinator)
+    return type(data.get("mrs")) is int and data["mrs"] == 1
+
+
+def yellow_cry_pause_ready(
+    coordinator: OwletCoordinator, frozen: bool = False
+) -> bool:
+    """True when a fresh V3 yellow alert can pause safely with Recovery Mode on."""
+    data = _vitals(coordinator)
+    if type(data.get("bso")) is not int or data["bso"] != 1:
+        return False
+    if type(data.get("mrs")) is not int or data["mrs"] != 1:
+        return False
+    if any(_raw_flag(coordinator, name) is not False for name in _BLOCKING_ALERTS):
+        return False
+    return yellow_evidence(coordinator, frozen)
+
+
+def cry_episode_key(
+    state: State | None,
+    observed_binary_at: float | None,
+    binary_episode: float | None,
+    window: int,
+) -> float | None:
+    """Return a monotonic cry key while crying is active or inside the window."""
+    if state is None or state.state in ("unknown", "unavailable", ""):
+        return None
+    current = now()
+    domain = state.domain
+    if domain in _BINARY_CRY_DOMAINS:
+        if state.state == "on":
+            return state.last_changed.timestamp()
+        if (
+            state.state == "off"
+            and window > 0
+            and observed_binary_at is not None
+            and binary_episode is not None
+            and -CRY_CLOCK_SKEW_SECONDS <= current - observed_binary_at <= window
+        ):
+            return binary_episode
+        return None
+    if domain == "input_datetime":
+        if (
+            state.attributes.get("has_date") is not True
+            or state.attributes.get("has_time") is not True
+        ):
+            return None
+        ts = state.attributes.get("timestamp")
+        if type(ts) not in (int, float) or ts < 1_000_000_000:
+            return None
+        return (
+            float(ts)
+            if -CRY_CLOCK_SKEW_SECONDS <= current - ts <= window
+            else None
+        )
+    try:
+        parsed = datetime.fromisoformat(state.state)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    ts = parsed.timestamp()
+    return ts if -CRY_CLOCK_SKEW_SECONDS <= current - ts <= window else None
 
 
 def quiet_alert(coordinator: OwletCoordinator, frozen: bool = False) -> bool:

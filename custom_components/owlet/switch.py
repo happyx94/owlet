@@ -16,9 +16,10 @@ from pyowletapi.sock import Sock
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import Context, Event, HomeAssistant, callback
+from homeassistant.core import Context, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import DOMAIN
 from .coordinator import OwletCoordinator
@@ -34,13 +35,16 @@ from .snooze import (
     alert_snoozed,
     battery_percent,
     critical_battery,
+    cry_episode_key,
     now,
     pause_alert_sound,
     quiet_alert,
     quiet_cleared,
     quiet_reason,
+    recovery_mode_on,
     yellow_alert,
     yellow_cleared,
+    yellow_cry_pause_ready,
     yellow_evidence,
 )
 from .request import decode_object
@@ -110,6 +114,15 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self._critical_notified = False
         self._critical_pending = False
         self._critical_off_sent_at: float | None = None
+        self._auto_pause_reason: str | None = None
+        self._auto_pause_confirmed_off = False
+        self._cry_pause_sent_at: float | None = None
+        self._cry_pause_cry_key: float | None = None
+        self._cry_pause_notified = False
+        self._cry_pause_pending = False
+        self._cry_consumed_key: float | None = None
+        self._cry_seen_at: float | None = None
+        self._cry_binary_episode: float | None = None
         self._vital_sig: tuple[object, object] | None = None
         self._vital_changed_at: float | None = None
 
@@ -123,6 +136,8 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         attrs: dict[str, str | int] = {}
         if self._away_status:
             attrs["away_request"] = self._away_status
+        if self._auto_pause_reason:
+            attrs["auto_pause_reason"] = self._auto_pause_reason
         remaining = self._yellow_remaining()
         if remaining is not None:
             attrs["yellow_auto_snooze_remaining"] = remaining
@@ -163,9 +178,87 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             return 0
         return max(0.0, now() - self._vital_changed_at)
 
+    def _record_cry_state(
+        self, state: State | None, previous: State | None = None
+    ) -> None:
+        if state is None or state.domain not in ("binary_sensor", "input_boolean"):
+            return
+        if state.state == "on":
+            self._cry_binary_episode = state.last_changed.timestamp()
+            self._cry_seen_at = now()
+        elif (
+            previous is not None
+            and previous.state == "on"
+            and state.state == "off"
+        ):
+            self._cry_binary_episode = previous.last_changed.timestamp()
+            self._cry_seen_at = now()
+
+    def _current_cry_key(self) -> float | None:
+        entity_id = getattr(self.coordinator, "cry_entity", None)
+        if not entity_id or self.hass is None:
+            return None
+        state = self.hass.states.get(entity_id)
+        self._record_cry_state(state)
+        window = getattr(self.coordinator, "cry_window", 300)
+        return cry_episode_key(
+            state, self._cry_seen_at, self._cry_binary_episode, window
+        )
+
+    def _active_cry_key(self) -> float | None:
+        key = self._current_cry_key()
+        if key is None:
+            return None
+        if self._cry_consumed_key is not None and key <= self._cry_consumed_key:
+            return None
+        return key
+
+    def _clear_auto_pause(self) -> None:
+        self._auto_pause_reason = None
+        self._auto_pause_confirmed_off = False
+        self._cry_pause_sent_at = None
+        self._cry_pause_cry_key = None
+        self._cry_pause_notified = False
+        self._cry_pause_pending = False
+
+    def _sync_auto_pause_state(self, clear_stale: bool = False) -> None:
+        if self.sock.properties.get("charging"):
+            self._clear_auto_pause()
+            return
+        if not self.is_on:
+            if self._cry_pause_sent_at is not None:
+                self._auto_pause_confirmed_off = True
+                if self._cry_pause_cry_key is not None:
+                    self._cry_consumed_key = max(
+                        self._cry_consumed_key or 0.0, self._cry_pause_cry_key
+                    )
+                self._cry_pause_sent_at = None
+                self._cry_pause_cry_key = None
+                self._cry_pause_notified = False
+                self._cry_pause_pending = False
+            return
+        if self._auto_pause_confirmed_off:
+            self._clear_auto_pause()
+            return
+        if (
+            clear_stale
+            and self._auto_pause_reason
+            and self._cry_pause_sent_at is not None
+            and now() - self._cry_pause_sent_at >= 15
+        ):
+            self._clear_auto_pause()
+
     def _watch_closely(self, frozen: bool) -> bool:
+        if not self.is_on or self.sock.properties.get("charging"):
+            return False
         if quiet_alert(self.coordinator, frozen) or yellow_evidence(
             self.coordinator, frozen
+        ):
+            return True
+        if (
+            self._active_cry_key() is not None
+            and self.is_on
+            and recovery_mode_on(self.coordinator)
         ):
             return True
         data = decode_object(self.sock.raw_properties.get("REAL_TIME_VITALS", {}))
@@ -176,10 +269,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         return self._freeze_seconds() >= WATCH_FREEZE_SECONDS
 
     @callback
-    def _handle_coordinator_update(self) -> None:
-        if not self._request and (self.is_on or self.sock.properties.get("charging")):
-            self._away_status = None
-        super()._handle_coordinator_update()
+    def _schedule_auto_check(self) -> None:
         if self.hass is None:
             return
         frozen = self._readings_frozen()
@@ -190,12 +280,29 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
                 name="owlet_yellow_auto_snooze",
             )
 
+    @callback
+    def _handle_cry_state_change(self, event: Event) -> None:
+        self._record_cry_state(
+            event.data.get("new_state"), event.data.get("old_state")
+        )
+        self._schedule_auto_check()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        if not self._request and (self.is_on or self.sock.properties.get("charging")):
+            self._away_status = None
+        self._sync_auto_pause_state()
+        super()._handle_coordinator_update()
+        self._schedule_auto_check()
+
     async def async_auto_snooze(self) -> None:
         """Pause yellow or battery alert sound as soon as a poll reports it."""
         if await self._async_critical_battery_off():
             return
         frozen = self._readings_frozen()
         self.coordinator.set_fast_poll(self._watch_closely(frozen))
+        if await self._async_yellow_cry_pause(frozen):
+            return
         if yellow_cleared(self.coordinator, frozen):
             self._yellow_since = None
         if quiet_cleared(self.coordinator, frozen):
@@ -238,6 +345,14 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
                 EVENT_HOMEASSISTANT_STARTED, self._flush_auto_snooze_event
             )
         )
+        cry_entity = getattr(self.coordinator, "cry_entity", None)
+        if cry_entity:
+            self._record_cry_state(self.hass.states.get(cry_entity))
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass, [cry_entity], self._handle_cry_state_change
+                )
+            )
 
     @callback
     def _flush_auto_snooze_event(self, _event: Event) -> None:
@@ -245,6 +360,65 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             self._emit_auto_snooze(self._pending_reason)
         if self._critical_pending and not self._critical_notified:
             self._emit_critical_battery()
+        if self._cry_pause_pending and not self._cry_pause_notified:
+            self._emit_auto_pause("yellow_cry")
+
+    async def _async_yellow_cry_pause(self, frozen: bool) -> bool:
+        """Turn monitoring off with Recovery Mode on for yellow alerts during crying."""
+        self._sync_auto_pause_state()
+        if self._request:
+            return False
+        cry_key = self._active_cry_key()
+        if cry_key is None or not yellow_cry_pause_ready(self.coordinator, frozen):
+            if yellow_cleared(self.coordinator, frozen):
+                self._sync_auto_pause_state(clear_stale=True)
+                self._cry_pause_notified = False
+                self._cry_pause_pending = False
+            return False
+        self._yellow_since = None
+        self._auto_sent_at = None
+        self._auto_notified = False
+        self._pending_reason = None
+        self._auto_pause_reason = "yellow_cry"
+        self._auto_pause_confirmed_off = False
+        if not self._cry_pause_notified:
+            self._emit_auto_pause("yellow_cry")
+        current = now()
+        if (
+            self._cry_pause_sent_at is not None
+            and current - self._cry_pause_sent_at < AUTO_RETRY_SECONDS
+        ):
+            if self.hass is not None:
+                self.async_write_ha_state()
+            return True
+        self._cry_pause_sent_at = current
+        self._cry_pause_cry_key = cry_key
+        try:
+            await self.sock.control_base_station(False)
+        except (
+            OwletError,
+            ClientError,
+            TimeoutError,
+            ValueError,
+            asyncio.CancelledError,
+        ):
+            _LOGGER.warning("Owlet yellow cry pause was not confirmed")
+        if self.hass is not None:
+            self.async_write_ha_state()
+        return True
+
+    def _emit_auto_pause(self, reason: str) -> None:
+        if self.hass is None:
+            return
+        if not self.hass.is_running:
+            self._cry_pause_pending = True
+            return
+        self._cry_pause_notified = True
+        self._cry_pause_pending = False
+        self.hass.bus.async_fire(
+            "owlet_auto_pause",
+            {"entity_id": self.entity_id, "reason": reason},
+        )
 
     async def _async_critical_battery_off(self) -> bool:
         """Turn monitoring off at 2% or lower and notify once."""
@@ -307,6 +481,7 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         """An explicit action; ordinary switch changes never start Away."""
         if self._request:
             raise ServiceValidationError("An Owlet request is already in progress.")
+        self._clear_auto_pause()
         self._request = AwayRequest(self.coordinator)
         self._away_status = "pending"
         try:
@@ -352,6 +527,14 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             self._request.cancel()
         if self._auto_task:
             self._auto_task.cancel()
+        self._clear_auto_pause()
+        if getattr(self.coordinator, "cry_entity", None):
+            current_key = self._current_cry_key()
+            self._cry_consumed_key = max(
+                self._cry_consumed_key or 0.0,
+                current_key or 0.0,
+                now(),
+            )
         await self.entity_description.turn_on_fn(self.sock)(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -360,4 +543,5 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             self._request.cancel()
         if self._auto_task:
             self._auto_task.cancel()
+        self._clear_auto_pause()
         await self.entity_description.turn_off_fn(self.sock)(False)

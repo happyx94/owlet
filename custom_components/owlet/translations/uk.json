@@ -29,7 +29,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Reauthentiaction required for Owlet",
+        "title": "Reauthentication required for Owlet",
         "data": {
           "password": "Password"
         }
@@ -41,7 +41,7 @@
       "invalid_password": "Entered password is incorrect",
       "invalid_credentials": "Entered credentials are incorrect",
       "no_devices": "No supported Owlet socks found in this region",
-      "unknown": "Unknown error occured"
+      "unknown": "Unknown error occurred"
     },
     "abort": {
       "already_configured": "Device already configured",
@@ -53,7 +53,9 @@
       "init": {
         "title": "Configure options for Owlet",
         "data": {
-          "scan_interval": "Polling interval in seconds, minimum 5"
+          "scan_interval": "Polling interval in seconds, minimum 5",
+          "cry_entity": "Baby crying entity (optional; pauses base with Recovery Mode on during yellow alerts)",
+          "cry_window": "Recent crying window in seconds (0-1800, default 300)"
         }
       }
     }

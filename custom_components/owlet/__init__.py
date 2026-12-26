@@ -37,7 +37,16 @@ from homeassistant.helpers import service
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .const import CONF_OWLET_EXPIRY, CONF_OWLET_REFRESH, DOMAIN, POLLING_INTERVAL, SUPPORTED_VERSIONS
+from .const import (
+    CONF_CRY_ENTITY,
+    CONF_CRY_WINDOW,
+    CONF_OWLET_EXPIRY,
+    CONF_OWLET_REFRESH,
+    CRY_WINDOW_SECONDS,
+    DOMAIN,
+    POLLING_INTERVAL,
+    SUPPORTED_VERSIONS,
+)
 from .coordinator import OwletCoordinator
 
 if TYPE_CHECKING:
@@ -162,10 +171,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Apply polling options without restarting Home Assistant."""
-    interval = timedelta(seconds=entry.options.get(CONF_SCAN_INTERVAL, POLLING_INTERVAL))
+    """Apply polling and cry-pause options without restarting Home Assistant."""
+    seconds = entry.options.get(CONF_SCAN_INTERVAL, POLLING_INTERVAL)
+    interval = timedelta(seconds=seconds)
+    cry_entity = entry.options.get(CONF_CRY_ENTITY)
+    cry_entity = (
+        cry_entity.strip()
+        if isinstance(cry_entity, str) and cry_entity.strip()
+        else None
+    )
+    cry_window = entry.options.get(CONF_CRY_WINDOW, CRY_WINDOW_SECONDS)
     coordinators = hass.data[DOMAIN][entry.entry_id].values()
-    if any(coordinator.update_interval != interval for coordinator in coordinators):
+    if any(
+        (
+            coordinator.scan_interval != seconds
+            if hasattr(coordinator, "scan_interval")
+            else coordinator.update_interval != interval
+        )
+        or getattr(coordinator, "cry_entity", None) != cry_entity
+        or getattr(coordinator, "cry_window", CRY_WINDOW_SECONDS) != cry_window
+        for coordinator in coordinators
+    ):
         await hass.config_entries.async_reload(entry.entry_id)
 
 

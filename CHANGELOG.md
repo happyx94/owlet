@@ -1,6 +1,23 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.8 (2026-12-26)
+
+- Add optional cry-assisted yellow pause in integration options (`cry_entity`
+  and `cry_window`, default 300 seconds). When a compatible V3 base has a
+  yellow alert while crying is active or inside the recent window and Recovery
+  Mode is confirmed on, monitoring is turned off (`BASE_STATION_ON_CMD` off)
+  with Recovery Mode left on so the base stops flashing and resumes once the
+  baby settles. **All health alerts stop while monitoring is off.**
+- Emit `owlet_auto_pause` (`reason: yellow_cry`) once per episode, set switch
+  attribute `auto_pause_reason: yellow_cry` while paused, and poll every 2
+  seconds during a recent cry while monitoring and Recovery Mode are on.
+- Keep existing sound-only auto-snooze for yellow alerts without crying, for
+  low-battery alerts above 2%, or when Recovery Mode is off or unknown. Never
+  auto-pause on red health alerts, lost power, charging, or stale data, and do
+  not re-pause on the same cry after a manual resume.
+- Drop fast polling back to `scan_interval` once monitoring turns off.
+
 ## 2026.12.7 (2026-12-22)
 
 - Keep yellow auto-snooze going for up to 15 minutes.

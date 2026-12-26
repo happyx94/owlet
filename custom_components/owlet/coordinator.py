@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 import logging
 
@@ -18,7 +19,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN, FAST_POLLING_INTERVAL
+from .const import (
+    CONF_CRY_ENTITY,
+    CONF_CRY_WINDOW,
+    CRY_WINDOW_SECONDS,
+    DOMAIN,
+    FAST_POLLING_INTERVAL,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +46,19 @@ class OwletCoordinator(DataUpdateCoordinator):
         )
         self.sock = sock
         self.scan_interval = interval
+        options = entry.options if isinstance(entry.options, Mapping) else {}
+        cry_entity = options.get(CONF_CRY_ENTITY)
+        self.cry_entity: str | None = (
+            cry_entity.strip()
+            if isinstance(cry_entity, str) and cry_entity.strip()
+            else None
+        )
+        cry_window = options.get(CONF_CRY_WINDOW, CRY_WINDOW_SECONDS)
+        self.cry_window: int = (
+            int(cry_window)
+            if type(cry_window) in (int, float) and cry_window >= 0
+            else CRY_WINDOW_SECONDS
+        )
 
     def set_fast_poll(self, enabled: bool) -> None:
         """Poll faster while a yellow or battery alert may need a pause."""

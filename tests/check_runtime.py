@@ -54,6 +54,47 @@ class RuntimeChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data_schema"]({}), {"scan_interval": 5})
         saved = await flow.async_step_init({"scan_interval": 10})
         self.assertEqual(saved["data"], {"scan_interval": 10})
+        saved_cry = await flow.async_step_init(
+            {
+                "scan_interval": 5,
+                "cry_entity": " input_datetime.baby_last_cry ",
+                "cry_window": 300,
+            }
+        )
+        self.assertEqual(
+            saved_cry["data"],
+            {
+                "scan_interval": 5,
+                "cry_entity": "input_datetime.baby_last_cry",
+                "cry_window": 300,
+            },
+        )
+        cleared = await flow.async_step_init({"scan_interval": 5, "cry_entity": ""})
+        self.assertEqual(cleared["data"], {"scan_interval": 5})
+
+    async def test_cry_options_reload_only_on_option_change(self):
+        self.hass.config_entries.async_reload = AsyncMock()
+        entry = ConfigEntry(
+            domain="owlet",
+            title="Test account",
+            data={"username": "test@example.invalid", "region": "europe"},
+            options={"scan_interval": 5, "cry_entity": "input_datetime.baby_last_cry", "cry_window": 300},
+            version=2,
+            minor_version=1,
+            unique_id="europe_test@example.invalid",
+            source="user",
+            discovery_keys=MappingProxyType({}),
+            subentries_data=[],
+        )
+        coordinator = OwletCoordinator(self.hass, SimpleNamespace(), 5, entry)
+        self.addAsyncCleanup(coordinator.async_shutdown)
+        coordinator.set_fast_poll(True)
+        self.hass.data["owlet"] = {entry.entry_id: {"test": coordinator}}
+        await async_update_options(self.hass, entry)
+        self.hass.config_entries.async_reload.assert_not_called()
+        coordinator.cry_entity = None
+        await async_update_options(self.hass, entry)
+        self.hass.config_entries.async_reload.assert_awaited_once_with(entry.entry_id)
 
     async def test_expired_token_requests_reauthentication(self):
         sock = SimpleNamespace(

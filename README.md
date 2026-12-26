@@ -75,6 +75,22 @@ stop emits `owlet_critical_battery` once with `entity_id` and `battery`. Later
 repeats do not emit another event. While a yellow auto-snooze window is open,
 the base switch reports `yellow_auto_snooze_remaining` in seconds.
 
+If you configure an optional **Baby crying entity** (`binary_sensor`,
+`input_boolean`, `input_datetime`, `sensor`, or `event`) and **Recent crying
+window** (default 300 seconds) in the integration options, a V3 yellow alert
+that occurs while crying is active or inside that window pauses the base
+station (`BASE_STATION_ON_CMD` off) **with Recovery Mode left on**, stopping
+both the sound and the flashing yellow light until Recovery Mode resumes
+monitoring once the baby settles (or you resume manually). **All health alerts
+stop while monitoring is off.** If Recovery Mode is off or unknown, if no cry
+was detected inside the window, or for low-battery-only alerts above 2%, the
+integration keeps sound-only auto-snooze instead of pausing monitoring. Red
+heart-rate or oxygen alerts, lost power, charging, and stale data never
+auto-pause or auto-snooze. Each auto-pause episode emits `owlet_auto_pause`
+once with `entity_id` and `reason: yellow_cry` and sets switch attribute
+`auto_pause_reason: yellow_cry` until monitoring resumes or changes manually.
+A consumed cry will not re-pause monitoring after a manual resume.
+
 Auto-snooze does not run for red heart-rate or oxygen alerts, lost power,
 charging, or stale data. It does not change monitoring or Recovery Mode, and
 it does not emit `owlet_snooze_result`. The base station sounds locally as
@@ -176,7 +192,11 @@ disconnect sound** require fresh data and a direct confirmed call.
 ## Options
 
 - Seconds between polling. Default is 5 seconds; minimum is 5 seconds.
-- Saving a changed interval reloads only the Owlet entry. Ordinary token
+- Optional **Baby crying entity** (`binary_sensor`, `input_boolean`,
+  `input_datetime`, `sensor`, or `event`) and **Recent crying window**
+  (0–1800 seconds, default 300) for cry-assisted yellow pause with Recovery
+  Mode on. Leave the entity blank to keep sound-only yellow auto-snooze.
+- Saving a changed option reloads only the Owlet entry. Ordinary token
   refreshes do not reload it. Cloud operations time out after 30 seconds;
   temporary connection/discovery failures use HA's native retry path.
 
@@ -198,8 +218,8 @@ world-region accounts and physical alarm delivery have not been live-validated.
 
 ## Development and verification
 
-Agent and maintainer notes are in [AGENTS.md](AGENTS.md). The 11 runtime, 16 Away,
-12 snooze and 10 auto-snooze/critical-battery checks use native Home Assistant
+Agent and maintainer notes are in [AGENTS.md](AGENTS.md). The 12 runtime, 16 Away,
+12 snooze, 15 auto-snooze/critical-battery and 12 cry-pause checks use native Home Assistant
 classes. The command tests use an offline transport, not a live account or
 station. Run both suites under Home Assistant 2026.9.4:
 

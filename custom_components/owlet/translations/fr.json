@@ -53,7 +53,9 @@
             "init": {
                 "title": "Configurer les options pour Owlet",
                 "data": {
-                    "scan_interval": "Intervalle de sondage en secondes, minimum 5"
+                    "scan_interval": "Intervalle de sondage en secondes, minimum 5",
+                    "cry_entity": "Entité de pleurs du bébé (optionnel ; suspend la base avec mode de récupération lors d'une alerte jaune)",
+                    "cry_window": "Fenêtre de pleurs récents en secondes (0-1800, par défaut 300)"
                 }
             }
         }

@@ -16,8 +16,11 @@ been tested offline and does not change monitoring or Recovery Mode.
 
 Compatible V3 bases also auto-snooze yellow sock disconnect and sock-off
 alerts for up to 15 minutes, and low-battery alerts above 2% until charging.
+Optionally, configure a Home Assistant baby-crying entity in Owlet options to
+pause monitoring with Recovery Mode left on during a yellow alert while crying
+is active or recent, stopping both the sound and flashing base light.
 At 2% battery or lower, monitoring is turned off. **All health alerts stop while
-monitoring is off.** Red health alerts are never auto-snoozed.
+monitoring is off.** Red health alerts are never auto-snoozed or auto-paused.
 
 ## Installation
 

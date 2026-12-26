@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Context, CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers.entity_platform import DATA_DOMAIN_PLATFORM_ENTITIES
@@ -540,7 +541,7 @@ class SnoozeChecks(CommandChecks):
         self.check_result("unconfirmed")
 
 
-class AutoSnoozeChecks(CommandChecks):
+class AutoSnoozeBase(CommandChecks):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         now = self.enterContext(patch("custom_components.owlet.snooze.time"))
@@ -585,6 +586,9 @@ class AutoSnoozeChecks(CommandChecks):
 
     async def auto(self):
         await self.switch.async_auto_snooze()
+
+
+class AutoSnoozeChecks(AutoSnoozeBase):
 
     async def test_disconnect_pauses_on_the_same_poll(self):
         await self.yellow()
@@ -769,6 +773,261 @@ class AutoSnoozeChecks(CommandChecks):
         await self.auto()
         self.assertFalse(self.api.writes)
         self.switch._request = None
+
+
+class YellowCryPauseChecks(AutoSnoozeBase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.pause_events = []
+
+        @callback
+        def receive_pause(event):
+            self.pause_events.append(dict(event.data))
+
+        self.addCleanup(self.hass.bus.async_listen("owlet_auto_pause", receive_pause))
+        self.coordinator.cry_entity = "input_datetime.baby_last_cry"
+        self.coordinator.cry_window = 300
+
+    def set_cry_datetime(self, ts, has_date=True, has_time=True, state="2026-12-26 06:02:50"):
+        self.hass.states.async_set(
+            "input_datetime.baby_last_cry",
+            state,
+            {"has_date": has_date, "has_time": has_time, "timestamp": ts},
+        )
+
+    async def test_yellow_and_recent_datetime_cry_pauses_base_with_recovery_on(self):
+        self.set_cry_datetime(self.ts - 90)
+        await self.yellow()
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.assertEqual(self.api.writes[0][1]["val"], "false")
+        self.assertEqual(self.pause_events, [{
+            "entity_id": "switch.test_base", "reason": "yellow_cry",
+        }])
+        self.assertFalse(self.auto_events)
+        self.assertEqual(self.switch.extra_state_attributes["auto_pause_reason"], "yellow_cry")
+
+        await self.poll(0, bso=0, alrt=0)
+        await self.auto()
+        self.assertEqual(self.switch.extra_state_attributes["auto_pause_reason"], "yellow_cry")
+        self.assertEqual(self.coordinator.update_interval, timedelta(seconds=5))
+
+        await self.poll(1, bso=1, alrt=0)
+        self.api.props["SOCK_DISCON_ALRT"]["value"] = 0
+        await self.poll(1, bso=1, alrt=0)
+        await self.auto()
+        self.assertNotIn("auto_pause_reason", self.switch.extra_state_attributes)
+
+    async def test_yellow_only_without_cry_keeps_sound_auto_snooze(self):
+        await self.yellow()
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertFalse(self.pause_events)
+        self.assertEqual(self.auto_events[0]["reason"], "yellow")
+
+        self.set_cry_datetime(self.ts - 301)
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts + 2
+        await self.yellow(offset=2)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD", "ALRT_PAUSE_CMD"])
+        self.assertFalse(self.pause_events)
+
+    async def test_cry_only_without_yellow_keeps_monitoring_on_and_fast_polls(self):
+        self.set_cry_datetime(self.ts - 10)
+        await self.poll(-1, alrt=0, aps=0, bso=1, mrs=1, chg=0)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+        self.assertFalse(self.pause_events)
+        self.assertEqual(self.coordinator.update_interval, timedelta(seconds=2))
+
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts + 301
+        await self.poll(300, alrt=0, aps=0, bso=1, mrs=1, chg=0)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+        self.assertEqual(self.coordinator.update_interval, timedelta(seconds=5))
+
+    async def test_recovery_mode_off_or_unknown_falls_back_to_sound_snooze(self):
+        self.set_cry_datetime(self.ts - 30)
+        for mrs in (0, None):
+            self.api.writes.clear()
+            self.api.vitals["mrs"] = mrs
+            await self.yellow()
+            self.switch._auto_sent_at = None
+            await self.auto()
+            self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+            self.assertFalse(self.pause_events)
+
+    async def test_red_or_lost_power_alert_blocks_yellow_cry_pause(self):
+        self.set_cry_datetime(self.ts - 30)
+        for name in (
+            "HIGH_HR_ALRT",
+            "LOW_HR_ALRT",
+            "HIGH_OX_ALRT",
+            "LOW_OX_ALRT",
+            "CRIT_OX_ALRT",
+            "LOST_POWER_ALRT",
+            "PREVIEW_HIGH_PRIORITY_ALARM",
+        ):
+            await self.yellow(**{name: 1})
+            await self.auto()
+            self.api.props[name]["value"] = 0
+        self.assertFalse(self.api.writes)
+        self.assertFalse(self.pause_events)
+
+    async def test_low_battery_alone_snoozes_and_critical_battery_takes_priority(self):
+        self.set_cry_datetime(self.ts - 30)
+        await self.yellow(disconnect=0, alrt=4, LOW_BATT_ALRT=1, bat=10)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertFalse(self.pause_events)
+
+        self.api.writes.clear()
+        await self.yellow(disconnect=1, alrt=16, LOW_BATT_ALRT=1, bat=2)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.assertEqual(len(self.critical_events), 1)
+        self.assertFalse(self.pause_events)
+
+    async def test_binary_cry_sensor_ignores_initial_off_and_tracks_transitions(self):
+        self.coordinator.cry_entity = "binary_sensor.baby_crying"
+        self.hass.states.async_set("binary_sensor.baby_crying", "off")
+        await self.switch.async_added_to_hass()
+        self.addAsyncCleanup(self.switch.async_will_remove_from_hass)
+
+        await self.yellow()
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertFalse(self.pause_events)
+
+        self.hass.states.async_set("binary_sensor.baby_crying", "on")
+        await self.hass.async_block_till_done()
+        self.assertEqual(
+            [name for name, _ in self.api.writes],
+            ["ALRT_PAUSE_CMD", "BASE_STATION_ON_CMD"],
+        )
+        self.assertEqual(len(self.pause_events), 1)
+
+    async def test_binary_cry_recent_after_turning_off(self):
+        self.coordinator.cry_entity = "binary_sensor.baby_crying"
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        self.hass.states.async_set("binary_sensor.baby_crying", "off")
+        await self.switch.async_added_to_hass()
+        self.addAsyncCleanup(self.switch.async_will_remove_from_hass)
+
+        self.hass.states.async_set("binary_sensor.baby_crying", "on")
+        await self.hass.async_block_till_done()
+        clock.time.return_value = self.ts + 5
+        self.hass.states.async_set("binary_sensor.baby_crying", "off")
+        await self.hass.async_block_till_done()
+        self.assertFalse(self.api.writes)
+
+        clock.time.return_value = self.ts + 90
+        await self.yellow(offset=89)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.assertEqual(len(self.pause_events), 1)
+
+    async def test_retries_unconfirmed_off_and_does_not_fight_manual_resume(self):
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        self.set_cry_datetime(self.ts - 30)
+        await self.yellow()
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+
+        clock.time.return_value = self.ts + 1
+        await self.yellow(offset=1)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 1)
+
+        clock.time.return_value = self.ts + 2
+        await self.yellow(offset=2)
+        await self.auto()
+        self.assertEqual(len(self.api.writes), 2)
+        self.assertEqual(len(self.pause_events), 1)
+
+        clock.time.return_value = self.ts + 4
+        await self.poll(4, bso=0, alrt=0)
+        await self.auto()
+
+        await self.switch.async_turn_on()
+        self.assertNotIn("auto_pause_reason", self.switch.extra_state_attributes)
+        clock.time.return_value = self.ts + 6
+        await self.yellow(offset=6)
+        await self.auto()
+        self.assertEqual(
+            [name for name, _ in self.api.writes],
+            ["BASE_STATION_ON_CMD", "BASE_STATION_ON_CMD", "BASE_STATION_ON_CMD", "ALRT_PAUSE_CMD"],
+        )
+
+        clock.time.return_value = self.ts + 10
+        self.set_cry_datetime(self.ts + 10)
+        await self.yellow(offset=10)
+        await self.auto()
+        self.assertEqual(self.api.writes[-1][0], "BASE_STATION_ON_CMD")
+        self.assertEqual(self.api.writes[-1][1]["val"], "false")
+        self.assertEqual(len(self.pause_events), 2)
+
+    async def test_iso_sensor_and_invalid_cry_values(self):
+        self.set_cry_datetime(self.ts - 10, has_date=False, has_time=True)
+        await self.yellow()
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertFalse(self.pause_events)
+
+        self.api.writes.clear()
+        self.switch._auto_sent_at = None
+        self.coordinator.cry_entity = "sensor.baby_last_cry"
+        self.hass.states.async_set("sensor.baby_last_cry", "2026-12-26T06:00:00")
+        await self.yellow()
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["ALRT_PAUSE_CMD"])
+        self.assertFalse(self.pause_events)
+
+        self.api.writes.clear()
+        self.hass.states.async_set("sensor.baby_last_cry", stamp(self.ts - 45))
+        await self.yellow()
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.assertEqual(len(self.pause_events), 1)
+
+    async def test_frozen_vitals_with_cry_pauses_base(self):
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        self.set_cry_datetime(self.ts)
+        await self.yellow(disconnect=0, alrt=0, hr=165, ox=98)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+
+        clock.time.return_value = self.ts + 60
+        await self.yellow(offset=59, disconnect=0, alrt=0, hr=165, ox=98)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.assertEqual(len(self.pause_events), 1)
+
+    async def test_holds_auto_pause_event_until_ha_started(self):
+        self.hass.set_state(CoreState.not_running)
+        await self.switch.async_added_to_hass()
+        self.addAsyncCleanup(self.switch.async_will_remove_from_hass)
+        self.set_cry_datetime(self.ts - 15)
+        await self.yellow()
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.assertFalse(self.pause_events)
+        self.hass.set_state(CoreState.running)
+        self.hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.pause_events, [{
+            "entity_id": "switch.test_base", "reason": "yellow_cry",
+        }])
 
 
 if __name__ == "__main__":

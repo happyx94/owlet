@@ -152,6 +152,10 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         data = decode_object(
             self.sock.raw_properties.get("REAL_TIME_VITALS", {})
         )
+        if data.get("bso") != 1 or data.get("chg") not in (0, None):
+            self._vital_sig = None
+            self._vital_changed_at = None
+            return False
         sig = (data.get("hr"), data.get("ox"))
         current = now()
         if sig != self._vital_sig:
@@ -394,7 +398,8 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
         self._cry_pause_sent_at = current
         self._cry_pause_cry_key = cry_key
         try:
-            await self.sock.control_base_station(False)
+            async with asyncio.timeout(15):
+                await self.sock.control_base_station(False)
         except (
             OwletError,
             ClientError,
@@ -441,7 +446,8 @@ class OwletBaseSwitch(OwletBaseEntity, SwitchEntity):
             return True
         self._critical_off_sent_at = current
         try:
-            await self.sock.control_base_station(False)
+            async with asyncio.timeout(15):
+                await self.sock.control_base_station(False)
         except (OwletError, ClientError, TimeoutError, ValueError, asyncio.CancelledError):
             _LOGGER.warning("Owlet critical-battery monitoring stop was not confirmed")
         if self.hass is not None:

@@ -1029,6 +1029,50 @@ class YellowCryPauseChecks(AutoSnoozeBase):
             "entity_id": "switch.test_base", "reason": "yellow_cry",
         }])
 
+    async def test_resume_after_pause_resets_frozen_vitals_timer(self):
+        clock = patch("custom_components.owlet.snooze.time").start()
+        self.addCleanup(patch.stopall)
+        clock.time.return_value = self.ts
+        self.set_cry_datetime(self.ts)
+        await self.yellow(disconnect=0, alrt=0, hr=165, ox=98)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+
+        clock.time.return_value = self.ts + 30
+        await self.poll(30, bso=0, alrt=0, hr=165, ox=98)
+        await self.auto()
+
+        clock.time.return_value = self.ts + 120
+        self.set_cry_datetime(self.ts + 110)
+        await self.poll(119, bso=1, alrt=0, hr=165, ox=98)
+        await self.auto()
+        self.assertFalse(self.api.writes)
+        self.assertFalse(self.pause_events)
+
+        clock.time.return_value = self.ts + 180
+        await self.poll(179, bso=1, alrt=0, hr=165, ox=98)
+        await self.auto()
+        self.assertEqual([name for name, _ in self.api.writes], ["BASE_STATION_ON_CMD"])
+        self.assertEqual(len(self.pause_events), 1)
+
+    async def test_yellow_cry_pause_write_times_out_cleanly(self):
+        self.set_cry_datetime(self.ts - 15)
+        await self.yellow()
+
+        async def stalled(_state):
+            await asyncio.Event().wait()
+
+        timeout = asyncio.timeout
+        with (
+            patch.object(self.sock, "control_base_station", side_effect=stalled),
+            patch(
+                "custom_components.owlet.switch.asyncio.timeout",
+                side_effect=lambda delay: timeout(0 if delay == 15 else delay),
+            ),
+        ):
+            await self.auto()
+        self.assertEqual(len(self.pause_events), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

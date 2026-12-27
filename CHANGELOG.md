@@ -1,6 +1,15 @@
 # Changelog
 
 <!--next-version-placeholder-->
+## 2026.12.9 (2026-12-27)
+
+- Reset frozen-reading tracking while monitoring is off or charging so resuming
+  monitoring after a pause does not immediately trigger a false frozen-reading
+  yellow alert on the first poll.
+- Bound automatic `BASE_STATION_ON_CMD` off writes (yellow-cry pause and
+  critical-battery stop) to a 15-second timeout so a stalled cloud write cannot
+  block subsequent checks.
+
 ## 2026.12.8 (2026-12-26)
 
 - Add optional cry-assisted yellow pause in integration options (`cry_entity`
